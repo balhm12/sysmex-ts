@@ -1974,54 +1974,74 @@ document.addEventListener('click', function (ev) {
 window.addEventListener('hashchange', route);
 
 /* ── 잠금 화면 ─────────────────────────────────────── */
+/* 2026-12-18 (FS Portal 374): 비밀번호 입력을 없앴다. 실마리는 FS Portal 안에서만 열리고,
+   포털이 승인된 직원에게 열쇠(풀린 키)를 이 기기의 같은 자리(sysmex-ts-key)에 넣어 준다.
+   데이터 잠금(AES-256-GCM)은 그대로 — 주소만 알아서는 읽을 수 없다.
+   비밀번호는 관리자가 FS Portal 「실마리 연결」에서 한 번 넣는다. */
+var PORTAL_URL = 'https://balhm12.github.io/fs-talk/#app-silmari';
+function inPortal() {
+  try { return window.top !== window && /\/fs-talk\//.test(window.parent.location.pathname); }
+  catch (e) { return false; }                 // 다른 사이트 안에 넣은 것 — 포털이 아니다
+}
+var waitT = null;
 function askPassword(msg) {
-  boot.remove();
+  if (boot.parentNode) boot.remove();
   titleEl.innerHTML = '<span class="ko">실마리</span><span class="en">Sysmex TS Guide</span>';
   subEl.textContent = '';
   backEl.hidden = true;
   homeEl.hidden = true;
   document.body.classList.add('locked');
+  if (!inPortal()) {
+    view.innerHTML =
+      '<div class="card lock">' +
+      '<p class="tagline">막혔을 때, 해결의 <b>실마리</b>를 찾다</p>' +
+      '<h2>FS Portal에서 열어 주세요</h2>' +
+      '<p class="muted">실마리는 FS Portal 안에서 비밀번호 없이 열립니다. FS Portal에 로그인한 뒤 메뉴의 「실마리」를 누르세요.</p>' +
+      '<a class="cta" id="goPortal" href="' + PORTAL_URL + '" target="_top" rel="noopener">FS Portal 열기</a>' +
+      '<div class="note">데이터는 잠겨 있어 FS Portal에서 승인된 직원만 볼 수 있습니다.</div>' +
+      '</div>';
+    return;
+  }
   view.innerHTML =
     '<div class="card lock">' +
     '<p class="tagline">막혔을 때, 해결의 <b>실마리</b>를 찾다</p>' +
-    '<h2>비밀번호</h2>' +
-    '<p class="muted">현장 배포용 비밀번호를 넣어 주십시오. 이 기기에서 한 번만 하면 됩니다.</p>' +
+    '<h2 id="lockh">연결 중…</h2>' +
+    '<p class="muted" id="lockm">FS Portal에서 실마리 열쇠를 받는 중입니다.</p>' +
     (msg ? '<div class="lockerr">' + esc(msg) + '</div>' : '') +
-    '<form id="lockf" autocomplete="on">' +
-    '<input type="text" name="username" value="sysmex-fsg" autocomplete="username" hidden>' +
-    '<input type="password" id="pw" autocomplete="current-password" ' +
-    'placeholder="비밀번호" autocapitalize="off" autocorrect="off" spellcheck="false">' +
-    '<label class="rem"><input type="checkbox" id="rem" checked> 이 기기에서 30일간 기억</label>' +
-    '<button class="cta" type="submit" id="pwgo">열기</button>' +
-    '</form>' +
-    '<div class="note">데이터는 비밀번호로 잠겨 있습니다. 비밀번호는 이 기기 밖으로 나가지 않습니다.</div>' +
+    '<button class="cta" type="button" id="pwgo" hidden>다시 확인</button>' +
     '</div>';
-  $('#pw').focus();
-  $('#lockf').addEventListener('submit', function (ev) {
-    ev.preventDefault();
-    var pw = $('#pw').value, keep = $('#rem').checked, btn = $('#pwgo');
-    if (!pw) return;
-    btn.disabled = true;
-    btn.textContent = '확인 중…';           // PBKDF2 는 일부러 느리다 (대입 방어)
-    setTimeout(function () {
-      deriveKey(pw).then(function (k) {
-        return checkKey(k).then(function (good) {
-          if (!good) {
-            btn.disabled = false; btn.textContent = '열기';
-            askPassword('비밀번호가 맞지 않습니다.');
-            return;
-          }
-          KEY = k;
-          document.body.classList.remove('locked');
-          return (keep ? rememberKey(k) : Promise.resolve()).then(start);
-        });
-      }).catch(function (e) {
-        btn.disabled = false; btn.textContent = '열기';
-        askPassword('열지 못했습니다 — ' + e.message);
+  var tries = 0;
+  function tryKey() {
+    var p = recallKey();
+    if (!p) return Promise.resolve(false);
+    return Promise.resolve(p).then(function (k) {
+      return checkKey(k).then(function (good) {
+        if (!good) return false;
+        KEY = k;
+        document.body.classList.remove('locked');
+        clearInterval(waitT); waitT = null;
+        start();
+        return true;
       });
-    }, 30);                                  // 버튼 글자가 바뀐 뒤에 계산을 시작한다
-  });
+    }).catch(function () { return false; });
+  }
+  function giveUp() {
+    clearInterval(waitT); waitT = null;
+    var h = $('#lockh'), m = $('#lockm'), b = $('#pwgo');
+    if (h) h.textContent = '실마리 준비 중';
+    if (m) m.textContent = '아직 실마리 열쇠가 없습니다. 관리자가 FS Portal에서 실마리를 연결하면 자동으로 열립니다.';
+    if (b) { b.hidden = false; b.onclick = function () { askPassword(''); }; }
+  }
+  clearInterval(waitT);
+  waitT = setInterval(function () {
+    tries++;
+    tryKey().then(function (ok) { if (!ok && tries >= 20 && waitT) giveUp(); });
+  }, 1000);
+  tryKey();
 }
+window.addEventListener('storage', function (e) {   // 포털이 열쇠를 넣으면 바로
+  if (e.key === KEY_STORE && document.body.classList.contains('locked') && inPortal()) askPassword('');
+});
 
 /* ── 시작 ─────────────────────────────────────────── */
 function start() {
@@ -2048,7 +2068,8 @@ function start() {
     })
     .catch(function (err) {
       if (AUTH) {                               // 키가 상했을 수 있다 — 다시 묻는다
-        forgetKey(); KEY = null;
+        if (!inPortal()) forgetKey();   // 포털이 넣어 준 열쇠는 지우지 않는다(포털이 다시 넣어 주지 않음)
+        KEY = null;
         // 데이터를 새로 만든 직후, 이 기기 저장본에 예전 판과 새 판 파일이 섞이면
         // 비밀번호 확인(_auth.json)은 통과해도 데이터가 열리지 않는다. 같은 화면에서
         // 다시 넣어도 처음 읽은 _auth.json 을 계속 쓰므로, 저장본을 지우고 한 번만 새로 연다.
@@ -2062,8 +2083,8 @@ function start() {
           }).catch(function () {}).then(function () { location.reload(); });
           return;
         }
-        askPassword(healed ? '최신 데이터를 다시 받았습니다. 비밀번호를 한 번 더 넣어 주십시오.'
-                           : '데이터를 열지 못했습니다. 비밀번호를 다시 넣어 주십시오.');
+        askPassword(healed ? '최신 데이터를 다시 받았습니다. 잠시 뒤 다시 엽니다.'
+                           : '데이터를 열지 못했습니다. 열쇠를 다시 받는 중입니다.');
         return;
       }
       if (boot.parentNode) {
@@ -2084,6 +2105,7 @@ fetch(DATA + '_auth.json', { cache: 'no-cache' })
   .then(function (a) {
     if (!a || !window.crypto || !crypto.subtle) return start();
     AUTH = a;
+    if (!inPortal()) return askPassword('');   // 포털 밖에서는 열쇠가 있어도 열지 않는다
     var p = recallKey();
     if (!p) return askPassword('');
     return Promise.resolve(p).then(function (k) {
