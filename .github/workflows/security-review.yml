@@ -1,0 +1,54 @@
+# 보안 변경 독립 검토 게이트 (P0-02, 2026-12-21)
+# 인증·권한·DB 규칙·암호화·API(Apps Script)·배포 설정을 바꾸는 PR 은 Codex 독립 검토가 「최종 커밋」에 대해 끝나고
+# 미해결 지적이 없어야 커밋 상태 `security-review` 가 통과한다. 일반 UI 변경은 바로 통과(지금 개발 방식 그대로).
+# 판정 기준: .github/security-review.json · 판정 코드: .github/scripts/security-gate.js · 절차: fs-talk 저장소 docs/security-review.md (같은 규칙)
+#
+# 안전: pull_request_target·issue_comment 는 기본 브랜치(main)의 이 파일·스크립트로 돈다 — PR 이 게이트를 고쳐 스스로 통과시킬 수 없다.
+#       PR 코드는 받지도 실행하지도 않는다(GitHub API 로 바뀐 파일·댓글만 읽음). 쓰기 권한은 커밋 상태(statuses) 하나뿐.
+name: 보안 변경 독립 검토
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+  issue_comment:
+    types: [created, edited]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR 번호
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  statuses: write
+
+concurrency:
+  group: security-review-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    # 댓글은 Codex 봇이 PR 에 남긴 것만(검토 상태가 바뀔 때) — 그 밖의 댓글로는 돌지 않는다
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request && github.event.comment.user.login == 'chatgpt-codex-connector[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: 판정 · 커밋 상태 남기기
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/scripts/security-gate.js

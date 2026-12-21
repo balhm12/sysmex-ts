@@ -1,6 +1,6 @@
 /* Sysmex TS Guide — Service Worker (build_mobile.py 가 생성한다. 직접 고치지 않는다) */
 var VERSION = 'enc-edc7e29d-20261111-fef8c461-e3e31a';
-var SHELL_VERSION = 'enc-edc7e29d-20261111-fef8c461-e3e31a-c6aa664';
+var SHELL_VERSION = 'enc-edc7e29d-20261111-fef8c461-e3e31a-c230dbb';
 var SHELL_CACHE = 'ts-shell-' + SHELL_VERSION;
 var DATA_CACHE = 'ts-data-' + VERSION;
 var SHELL = ["./", "./index.html", "./css/app.css", "./js/stat.js", "./js/app.js", "./manifest.webmanifest", "./fonts/brand.woff2", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/maskable-512.png", "./icons/apple-touch-icon.png"];
@@ -83,4 +83,33 @@ self.addEventListener('message', function (e) {
     if (e.source) e.source.postMessage({ type: 'VERSION', version: VERSION });
   }
   if (msg.type === 'SKIP_WAITING') self.skipWaiting();
+});
+
+/* key-purge */
+// 열쇠 회수 때(앱 lockNow·포털 silPurge 가 PURGE_DATA 를 보냄) 암호문 캐시를 서비스워커가 직접 지우고,
+// 그 뒤 2분 동안은 이미 떠난 받기(갱신 포함)가 끝나도 /data/ 를 캐시에 다시 쓰지 않는다(Codex 재검토).
+// sw.js 는 build_mobile.py 가 다시 만든다 — tools/sync_shell.py 가 이 블록을 다시 넣는다. 직접 고치지 않는다.
+var PURGED_AT = 0;
+function keyPurgeIsData(r) { try { return /\/data\//.test(new URL(typeof r === 'string' ? r : r.url, self.location.href).pathname); } catch (e) { return false; } }
+function keyPurgeOn() { return PURGED_AT > 0 && Date.now() - PURGED_AT < 120000; }
+(function () {
+  var put = Cache.prototype.put, addAll = Cache.prototype.addAll;
+  Cache.prototype.put = function (req) { if (keyPurgeOn() && keyPurgeIsData(req)) return Promise.resolve(); return put.apply(this, arguments); };
+  Cache.prototype.addAll = function (reqs) { return addAll.call(this, keyPurgeOn() ? [].slice.call(reqs).filter(function (r) { return !keyPurgeIsData(r); }) : reqs); };
+})();
+function keyPurgeData() {
+  return caches.keys().then(function (ks) {
+    return Promise.all(ks.map(function (k) {
+      if (/^ts-data-/.test(k)) return caches.delete(k);
+      if (!/^ts-shell-/.test(k)) return null;
+      return caches.open(k).then(function (c) {
+        return c.keys().then(function (rs) { return Promise.all(rs.filter(keyPurgeIsData).map(function (r) { return c.delete(r); })); });
+      });
+    }));
+  });
+}
+self.addEventListener('message', function (e) {
+  if (!e.data || e.data.type !== 'PURGE_DATA') return;
+  PURGED_AT = Date.now();
+  e.waitUntil(keyPurgeData().catch(function () {}).then(function () { if (e.source) e.source.postMessage({ type: 'PURGED' }); }));
 });

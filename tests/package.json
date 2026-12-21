@@ -1,0 +1,7 @@
+{
+  "name": "silmari-key-tests",
+  "private": true,
+  "description": "FS Portal 376 실마리 접근 보안 — 포털 ↔ 실마리 열쇠 연계 시험(가명 합성 데이터). node key_access.js",
+  "scripts": { "test": "node key_access.js" },
+  "devDependencies": { "playwright": "1.63.0" }
+}

@@ -118,26 +118,118 @@ function checkKey(key) {
     .then(function () { return true; }, function () { return false; });
 }
 
-/* 현장에서 매번 치게 하면 쓰지 않게 된다. 이 기기에 키를 넣어 두되 기한을 준다. */
-function rememberKey(key) {
-  return crypto.subtle.exportKey('raw', key).then(function (raw) {
-    try {
-      localStorage.setItem(KEY_STORE, JSON.stringify(
-        { k: bufb64(raw), until: Date.now() + 30 * 864e5, salt: AUTH.salt }));
-    } catch (e) { /* 저장 못 해도 이번 세션은 돈다 */ }
+/* 2026-12-21 (FS Portal 376 · P0-01 실마리 접근 보안): 열쇠는 포털이 넣어 준다.
+   저장 자리 = IndexedDB 'sysmex-ts-key' / 저장소 'k' / 열쇠 'cur' = {key: CryptoKey(꺼낼 수 없음), salt, until, ok, by, fp}
+   (fs-talk index.html 의 SIL_DB·silKeyStore 와 같은 이름 — 같은 출처라 함께 쓴다). until = 포털이 마지막으로 온라인에서 승인을 확인한 때 + 30분(오프라인 유예 없음 — 연결돼 있으면 포털이 10분마다 이어 간다).
+   포털이 승인 취소·열쇠 회수를 알리면(BroadcastChannel 'sysmex-ts-key' {t:'revoke'}) 이 화면은 바로 잠기고 풀린 데이터·암호문 캐시를 지운다.
+   예전 자리(localStorage 'sysmex-ts-key')는 포털이 아직 376 이전이거나 IndexedDB 를 못 쓸 때만 읽는다 — 이 앱은 열쇠를 쓰지 않는다. */
+var KEY_DB = 'sysmex-ts-key', KEY_BC = 'sysmex-ts-key';
+var LEGACY_UNTIL = Date.UTC(2027, 0, 1);   // 예전 자리(localStorage 30일 원문) 읽기 마감 — 포털 376 배포 뒤 열흘
+function keyDb() {
+  return new Promise(function (res, rej) {
+    if (!window.indexedDB) { rej(new Error('no idb')); return; }
+    var q = indexedDB.open(KEY_DB, 1);
+    q.onupgradeneeded = function () { try { q.result.createObjectStore('k'); } catch (e) { /* 이미 있음 */ } };
+    q.onsuccess = function () { res(q.result); };
+    q.onerror = function () { rej(q.error); };
+    q.onblocked = function () { rej(new Error('idb blocked')); };
+  });
+}
+function keyStore(mode) {
+  return keyDb().then(function (db) {
+    return new Promise(function (res, rej) {
+      var t = db.transaction('k', mode === 'get' ? 'readonly' : 'readwrite'), st = t.objectStore('k');
+      var q = mode === 'get' ? st.get('cur') : st.delete('cur');
+      q.onsuccess = function () { res(q.result); };
+      q.onerror = function () { rej(q.error); };
+    }).then(function (v) { try { db.close(); } catch (e) {} return v; },
+            function (e) { try { db.close(); } catch (x) {} throw e; });
   });
 }
 
+/* 이 기기에 유효한 열쇠가 있으면 CryptoKey, 없으면 null (Promise) */
 function recallKey() {
-  var s;
-  try { s = JSON.parse(localStorage.getItem(KEY_STORE) || 'null'); } catch (e) { return null; }
-  if (!s || s.until < Date.now() || s.salt !== AUTH.salt) return null;   // 비밀번호가 바뀌면 salt 가 바뀐다
-  return crypto.subtle.importKey('raw', b64buf(s.k), 'AES-GCM', true, ['decrypt']);
+  return keyStore('get').catch(function () { return null; }).then(function (r) {
+    if (r && r.key && r.until > Date.now() && r.salt === AUTH.salt) return r.key;   // 비밀번호가 바뀌면 salt 가 바뀐다
+    // 새 자리(IndexedDB)에 기록이 있으면 그것이 기준 — 기한이 지났거나 맞지 않으면 예전 자리로 넘어가지 않는다(Codex 재검토)
+    if (r) { try { localStorage.removeItem(KEY_STORE); } catch (e) { /* 무시 */ } return null; }
+    // 예전 자리: 포털 376 이 퍼지는 동안, 아직 새 자리로 옮기지 않은 기기만(오프라인 유예 없음 결정 — 2026-12-31 이 지나면 읽지 않는다)
+    if (Date.now() >= LEGACY_UNTIL) return null;
+    var s;
+    try { s = JSON.parse(localStorage.getItem(KEY_STORE) || 'null'); } catch (e) { s = null; }
+    if (!s || !s.k || s.until < Date.now() || s.salt !== AUTH.salt) return null;
+    return crypto.subtle.importKey('raw', b64buf(s.k), 'AES-GCM', false, ['decrypt']);
+  });
 }
 
 function forgetKey() {
   try { localStorage.removeItem(KEY_STORE); } catch (e) { /* 무시 */ }
+  return keyStore('del').catch(function () {});   // 맞지 않는 열쇠 — 포털이 다음에 열 때 다시 넣는다
 }
+
+/* 열쇠가 회수·만료되면 바로 잠근다. 풀린 데이터와 화면은 **그 자리에서**(동기) 비우고 화면 이동을 막는다 —
+   캐시 지우기·새로 열기는 그 뒤의 정리라서 느리거나 멈춰도 잠금이 늦어지지 않는다(Codex 검토 P1, 2026-12-21). */
+var locking = false;
+function lockNow() {
+  if (locking) return;
+  locking = true;
+  KEY = null; META = null; INDEX = null; INDEXP = null; CACHE = {}; CASES = {};
+  CBOX = null; PM = null; FB_CTX = null;   // 따로 붙들고 있던 사례 묶음·PM 체크리스트·의견 대상도 (Codex 재검토)
+  try { window.removeEventListener('hashchange', route); } catch (e) { /* 무시 */ }
+  try {
+    document.body.classList.add('locked');
+    if (homeEl) homeEl.hidden = true;
+    if (backEl) backEl.hidden = true;
+    // 머리말(#title·#sub)은 view 밖 — Error·장비 이름이 남지 않게 앱 이름으로 되돌림(Codex 재검토)
+    if (titleEl) titleEl.innerHTML = '<span class="ko">실마리</span><span class="en">Sysmex TS Guide</span>';
+    if (subEl) subEl.textContent = '';
+    try { document.getElementById('q').value = ''; } catch (e) { /* 무시 */ }
+    view.innerHTML = '<div class="card lock"><h2>실마리가 잠겼습니다</h2>' +
+      '<p class="muted">FS Portal에서 승인을 다시 확인하고 있습니다.</p></div>';
+    view = document.createElement('div');   // 받는 중이던 화면 그리기가 끝나도 잠금 화면 위에 그려지지 않게(떨어진 칸으로)
+  } catch (e) { /* 화면이 아직 없음 */ }
+  // view 밖(body 바로 아래)에 붙는 창도 바로 지운다 — 도면 전체 화면(#dv)·PM 인쇄본(#pmprint).
+  // 뒤로가기(history.back)는 부르지 않는다(새로 열기 전에 라우터를 건드리지 않게).
+  try {
+    ['dv', 'pmprint'].forEach(function (id) { var el = document.getElementById(id); if (el) el.remove(); });
+    if (typeof DV !== 'undefined') DV = null;
+    document.documentElement.classList.remove('dvlock');
+    document.body.classList.remove('printing');
+  } catch (e) { /* 무시 */ }
+  var gone = false, done = function () { if (!gone) { gone = true; location.reload(); } };
+  setTimeout(done, 3000);   // 캐시 지우기가 멈춰도 새로 연다
+  // 서비스워커에도 알린다 — 받는 중이던 암호문이 지운 뒤에 캐시로 다시 들어가지 않게(sw.js 의 key-purge 블록)
+  try { if (navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: 'PURGE_DATA' }); } catch (e) { /* 무시 */ }
+  if (window.caches && caches.keys) {
+    caches.keys().then(function (ks) {
+      // 암호문 캐시(ts-data-*)는 통째로, 앱 화면 캐시(ts-shell-*)는 그 안의 /data/ 항목만 — sw.js 가 설치 때
+      // devices·search-index 를 앱 화면 캐시에 넣기 때문(Codex 재검토). 앱 화면 파일은 그대로 둔다.
+      return Promise.all(ks.map(function (k) {
+        if (/^ts-data-/.test(k)) return caches.delete(k);
+        if (!/^ts-shell-/.test(k)) return null;
+        return caches.open(k).then(function (c) {
+          return c.keys().then(function (rs) {
+            return Promise.all(rs.filter(function (r) { try { return /\/data\//.test(new URL(r.url).pathname); } catch (e) { return false; } })
+              .map(function (r) { return c.delete(r); }));
+          });
+        });
+      }));
+    }).catch(function () {}).then(done);
+  } else done();
+}
+try {
+  var keyBc = new BroadcastChannel(KEY_BC);
+  keyBc.onmessage = function (e) { if (e && e.data && e.data.t === 'revoke' && (KEY || AUTH)) lockNow(); };
+} catch (e) { /* BroadcastChannel 이 없는 브라우저 — 아래 주기 확인으로 잠근다 */ }
+function recheckKey() {
+  if (!KEY || !AUTH) return;
+  recallKey().then(function (k) { if (!k) lockNow(); }, function () {});
+}
+setInterval(recheckKey, 5 * 60e3);
+document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') recheckKey(); });
+
+/* 잠긴 뒤 끝나는 데이터 읽기: 결과를 넘기지도 오류를 내지도 않고 멈춘다(곧 새로 열림) */
+function HALT() { return new Promise(function () {}); }
 
 function getJSON(path) {
   // 단일 파일 빌드: 데이터가 문서 안에 들어 있다.
@@ -155,12 +247,17 @@ function getJSON(path) {
       if (!r.ok) throw new Error(path + ' ' + r.status);
       return r.arrayBuffer();
     }).then(function (buf) {
+      if (locking || !KEY) return HALT();
       return openSealed(KEY, buf);
     }).then(function (raw) {
+      if (locking) return HALT();
       // 잠그기 전에 gzip 으로 줄여 두었다 (암호문은 압축이 안 되므로 순서가 그렇다)
       if (!AUTH.gz) return JSON.parse(new TextDecoder().decode(raw));
       return new Response(new Blob([raw]).stream()
         .pipeThrough(new DecompressionStream('gzip'))).json();
+    }).then(function (o) {
+      if (locking) return HALT();   // 받는 사이 잠겼으면 풀린 내용을 넘기지 않는다(Codex 검토) — 곧 새로 여니 끝나지 않게 둔다
+      return o;
     });
   }
   return fetch(DATA + path, { cache: 'no-cache' }).then(function (r) {
@@ -1294,6 +1391,7 @@ function dvBuild() {
 }
 
 function diagOpen(w) {
+  if (locking) return;
   var im = w.querySelector('img');
   if (!im || !im.getAttribute('src')) return;
   if (!DV) dvBuild();
@@ -1859,6 +1957,7 @@ function curDev() {
   return '';
 }
 function route() {
+  if (locking) return;   // 잠긴 뒤에는 화면을 그리지 않는다
   var cd = curDev();
   qEl.setAttribute('placeholder', cd ? cd + ' 안에서 Error·코드·증상 찾기' : PH_DEFAULT);
   subEl.className = '';          // 홈에서 붙인 '문구' 서식을 되돌린다
@@ -2012,11 +2111,10 @@ function askPassword(msg) {
     '</div>';
   var tries = 0;
   function tryKey() {
-    var p = recallKey();
-    if (!p) return Promise.resolve(false);
-    return Promise.resolve(p).then(function (k) {
+    return recallKey().then(function (k) {
+      if (!k) return false;
       return checkKey(k).then(function (good) {
-        if (!good) return false;
+        if (!good || locking) return false;   // 확인하는 사이 회수됐으면 받지 않는다(Codex 재검토)
         KEY = k;
         document.body.classList.remove('locked');
         clearInterval(waitT); waitT = null;
@@ -2045,6 +2143,7 @@ window.addEventListener('storage', function (e) {   // 포털이 열쇠를 넣�
 
 /* ── 시작 ─────────────────────────────────────────── */
 function start() {
+  if (locking) return HALT();   // 잠긴 뒤에는 시작하지 않는다
   if (window.__step) window.__step('③ 앱 코드 시작 — 장비 목록 읽는 중');
   return getJSON('devices.json')
     .then(function (m) {
@@ -2106,10 +2205,10 @@ fetch(DATA + '_auth.json', { cache: 'no-cache' })
     if (!a || !window.crypto || !crypto.subtle) return start();
     AUTH = a;
     if (!inPortal()) return askPassword('');   // 포털 밖에서는 열쇠가 있어도 열지 않는다
-    var p = recallKey();
-    if (!p) return askPassword('');
-    return Promise.resolve(p).then(function (k) {
+    return recallKey().then(function (k) {
+      if (!k) return askPassword('');
       return checkKey(k).then(function (good) {
+        if (locking) return;                  // 확인하는 사이 회수됨 — 곧 새로 열림
         if (!good) { forgetKey(); return askPassword(''); }
         KEY = k;
         return start();
