@@ -138,6 +138,24 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   SLOW_INDEX = 0;
   await ctx.close();
 
+  console.log('②-4 열쇠를 확인하는 중에 회수 — 확인이 끝나도 열쇠를 받지 않음 (Codex 재검토)');
+  ({ ctx, p } = await newPortal());
+  await ctx.addInitScript(() => {
+    if (!/\/sysmex-ts\//.test(location.pathname)) return;
+    const dec = crypto.subtle.decrypt.bind(crypto.subtle); let first = true;
+    crypto.subtle.decrypt = (...a) => { if (first) { first = false; return new Promise(r => setTimeout(r, 1200)).then(() => dec(...a)); } return dec(...a); };   // 첫 확인(verify)을 1.2초 늦춤
+    caches.keys = () => new Promise(() => {});   // 새로 열기를 3초 늦춤
+  });
+  await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() + 30 * 60e3), [RAW_B64, SALT]);
+  await p.evaluate(() => window.P.open());
+  await sleep(400);
+  await p.evaluate(() => window.P.revoke());
+  await sleep(1600);   // 확인(1.2초)이 끝난 뒤, 새로 열기(3초) 전
+  f = await sil(p);
+  const st4 = await f.evaluate(() => ({ key: KEY === null, home: !!document.querySelector('.dev'), locked: document.body.classList.contains('locked') }));
+  ok(st4.key && !st4.home && st4.locked, '확인이 늦게 끝나도 열쇠·화면을 열지 않고 잠금 유지');
+  await ctx.close();
+
   console.log('③ 기한 지남(연결이 끊긴 뒤 30분 — 오프라인 유예 없음) — 열리지 않음');
   ({ ctx, p } = await newPortal());
   await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() - 1000), [RAW_B64, SALT]);

@@ -2086,7 +2086,7 @@ function askPassword(msg) {
     return recallKey().then(function (k) {
       if (!k) return false;
       return checkKey(k).then(function (good) {
-        if (!good) return false;
+        if (!good || locking) return false;   // 확인하는 사이 회수됐으면 받지 않는다(Codex 재검토)
         KEY = k;
         document.body.classList.remove('locked');
         clearInterval(waitT); waitT = null;
@@ -2115,6 +2115,7 @@ window.addEventListener('storage', function (e) {   // 포털이 열쇠를 넣�
 
 /* ── 시작 ─────────────────────────────────────────── */
 function start() {
+  if (locking) return HALT();   // 잠긴 뒤에는 시작하지 않는다
   if (window.__step) window.__step('③ 앱 코드 시작 — 장비 목록 읽는 중');
   return getJSON('devices.json')
     .then(function (m) {
@@ -2179,6 +2180,7 @@ fetch(DATA + '_auth.json', { cache: 'no-cache' })
     return recallKey().then(function (k) {
       if (!k) return askPassword('');
       return checkKey(k).then(function (good) {
+        if (locking) return;                  // 확인하는 사이 회수됨 — 곧 새로 열림
         if (!good) { forgetKey(); return askPassword(''); }
         KEY = k;
         return start();
