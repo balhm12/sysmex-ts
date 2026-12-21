@@ -178,6 +178,10 @@ function lockNow() {
     document.body.classList.add('locked');
     if (homeEl) homeEl.hidden = true;
     if (backEl) backEl.hidden = true;
+    // 머리말(#title·#sub)은 view 밖 — Error·장비 이름이 남지 않게 앱 이름으로 되돌림(Codex 재검토)
+    if (titleEl) titleEl.innerHTML = '<span class="ko">실마리</span><span class="en">Sysmex TS Guide</span>';
+    if (subEl) subEl.textContent = '';
+    try { document.getElementById('q').value = ''; } catch (e) { /* 무시 */ }
     view.innerHTML = '<div class="card lock"><h2>실마리가 잠겼습니다</h2>' +
       '<p class="muted">FS Portal에서 승인을 다시 확인하고 있습니다.</p></div>';
     view = document.createElement('div');   // 받는 중이던 화면 그리기가 끝나도 잠금 화면 위에 그려지지 않게(떨어진 칸으로)

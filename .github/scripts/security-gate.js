@@ -7,7 +7,7 @@
  *     - 검토 상태는 Codex 앱(앱 id·봇 계정 id 고정)이 만든 「요약 댓글」 하나(가장 먼저 만든 것)만 읽는다
  *       — 같은 봇이 작업 요청에 답한 다른 댓글에 표시를 넣어도 쓰지 않는다
  *     - 요약 댓글이 최종 커밋을 푸시한 뒤에 고쳐졌는지 GitHub 의 푸시 기록(activity)으로 확인
- *     - 미해결 여부는 댓글의 값이 아니라 리뷰 스레드의 해결 상태(GraphQL)를 직접 센다
+ *     - 미해결 여부는 리뷰 스레드의 해결 상태(GraphQL)를 직접 세고, 검토 상태의 「미해결 있음」도 그대로 막는다(둘 다 없어야 통과)
  *     - 최종 커밋 검토 기록이 푸시 뒤에 하나 있어야 한다: 봇의 PR 리뷰(commit_id = 최종 커밋) · 👍 반응 · 앱이 남긴
  *       검토 영수증 댓글(「Reviewed commit: 최종 커밋」) 중 하나 — Codex 는 지적이 없을 때 👍 나 영수증 댓글만 남긴다
  *     하나라도 확인되지 않으면 통과시키지 않는다(대기)
@@ -121,6 +121,7 @@ function decide({ cfg, files, labels, headSha, codex }) {
   if (ts(sum.updatedAt) < ts(ev.pushedAt)) return P('검토 상태가 최종 커밋 푸시 전 것(' + short + ') — 다시 검토 필요');
   if (ev.unresolved == null) return P('Codex 지적 스레드를 확인하지 못함(' + short + ') — 다시 실행');
   if (ev.unresolved > 0) return { sensitive, hits, state: 'failure', desc: 'Codex 지적 미해결 ' + ev.unresolved + '건(' + short + ') — 고치거나 답한 뒤 해결 처리, 다시 검토' };
+  if (cr.has_unresolved_findings === true) return { sensitive, hits, state: 'failure', desc: 'Codex 검토 상태에 미해결 지적이 남아 있음(' + short + ') — 줄 댓글 밖의 지적도 확인 후 다시 검토' };   // 스레드로 안 잡히는 지적(Codex 재검토)
   if (sr && sr.commit_sha === headSha && sr.has_unresolved_findings) return { sensitive, hits, state: 'failure', desc: 'Codex 보안 검토 지적 미해결(' + short + ')' };
   const after = at => ts(at) >= ts(ev.pushedAt);
   const receipt = (ev.reviews || []).some(r => r.commit === headSha && after(r.at)) || (ev.thumbs || []).some(after) ||
