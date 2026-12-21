@@ -1,0 +1,155 @@
+/* FS Portal 376 (P0-01 실마리 접근 보안) — 포털 ↔ 실마리 연계 시험. 가명 합성 데이터만(실제 데이터·비밀번호 안 씀).
+ * 실행: cd tests && npm ci && npx playwright install chromium && node key_access.js
+ * 같은 출처(localhost)에 /fs-talk/ (포털 흉내: fs-talk index.html 의 silKeyStore·silPurge 와 같은 약속) 과
+ * /sysmex-ts/ (app-src 그대로 + 합성 암호화 데이터) 를 띄워, 포털 안 iframe 으로 실마리를 연다.
+ * 약속(두 저장소가 같아야 함): IndexedDB 'sysmex-ts-key' / 저장소 'k' / 열쇠 'cur' = {key(꺼낼 수 없음), salt, until, ok, by, fp},
+ *                            BroadcastChannel 'sysmex-ts-key' {t:'revoke'}
+ */
+const fs = require('fs'), path = require('path'), http = require('http'), crypto = require('crypto'), zlib = require('zlib');
+const { chromium } = require('playwright');
+
+const APP = path.join(__dirname, '..', 'app-src');
+const appJs = fs.readFileSync(path.join(APP, 'js', 'app.js'), 'utf8');
+
+/* 합성 잠금: 무작위 열쇠, gzip 뒤 AES-256-GCM (iv 12 + 암호문 + 태그) — 실제 배포본과 같은 모양 */
+const KEY = crypto.randomBytes(32), SALT = crypto.randomBytes(16).toString('base64');
+const seal = buf => { const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', KEY, iv); return Buffer.concat([iv, c.update(buf), c.final(), c.getAuthTag()]); };
+const sealJson = o => seal(zlib.gzipSync(Buffer.from(JSON.stringify(o))));
+const AUTH = { v: 1, iter: 1000, salt: SALT, gz: true, cipher: 'AES-256-GCM', verify: seal(Buffer.from('ok')).toString('base64') };
+const DATA = {
+  'devices.json.enc': sealJson({ v: 'test-1', period: '2026-01~2026-12', devices: [{ id: 'TST', name: 'TEST-장비', counts: { p1: 1, p2: 2 } }], hot: [] }),
+  'search-index.json.enc': sealJson({ rows: [] }),
+  '_auth.json': Buffer.from(JSON.stringify(AUTH))
+};
+const RAW_B64 = KEY.toString('base64');
+
+/* 포털 흉내 — fs-talk index.html 376 의 silKeyStore(저장)·silPurge(회수)와 같은 약속만 쓴다 */
+const PORTAL = `<!doctype html><meta charset="utf-8"><title>portal stub</title>
+<div id="box"></div>
+<script>
+function db(){return new Promise((res,rej)=>{const q=indexedDB.open("sysmex-ts-key",1);q.onupgradeneeded=()=>q.result.createObjectStore("k");q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error);});}
+async function ks(mode,val){const d=await db();return new Promise((res,rej)=>{const t=d.transaction("k",mode==="get"?"readonly":"readwrite"),s=t.objectStore("k");const q=mode==="get"?s.get("cur"):mode==="put"?s.put(val,"cur"):s.delete("cur");q.onsuccess=()=>{d.close();res(q.result);};q.onerror=()=>rej(q.error);});}
+const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+window.P={
+  async put(raw,salt,until){const key=await crypto.subtle.importKey("raw",b64(raw),"AES-GCM",false,["decrypt"]);await ks("put",{key,salt,until,ok:Date.now(),by:"portal",fp:"test"});},
+  async revoke(){await ks("del");localStorage.removeItem("sysmex-ts-key");const bc=new BroadcastChannel("sysmex-ts-key");bc.postMessage({t:"revoke",why:"test"});bc.close();},
+  async dropSilently(){await ks("del");},
+  open(){const f=document.createElement("iframe");f.id="sil";f.src="/sysmex-ts/index.html";f.style.width="390px";f.style.height="800px";document.getElementById("box").appendChild(f);},
+  frame(){return document.getElementById("sil").contentWindow;}
+};
+</script>`;
+
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.enc': 'application/octet-stream' };
+let pass = 0, fail = 0;
+const ok = (c, m) => { if (c) { pass++; console.log('  ok  ' + m); } else { fail++; console.log('  FAIL ' + m); } };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+(async () => {
+  /* 약속 이름이 코드에 그대로 있는지 */
+  ok(/var KEY_DB = 'sysmex-ts-key', KEY_BC = 'sysmex-ts-key';/.test(appJs), 'app.js 약속 이름(KEY_DB·KEY_BC) = 포털과 같음');
+  ok(!/function rememberKey/.test(appJs) && !/localStorage\.setItem\(KEY_STORE/.test(appJs), 'app.js 는 열쇠를 localStorage 에 쓰지 않음');
+
+  const srv = http.createServer((req, res) => {
+    const u = decodeURIComponent(req.url.split('?')[0]);
+    if (u === '/fs-talk/' || u === '/fs-talk/index.html') { res.writeHead(200, { 'content-type': TYPES['.html'] }); return res.end(PORTAL); }
+    if (u.startsWith('/sysmex-ts/data/')) { const k = u.slice('/sysmex-ts/data/'.length); if (DATA[k]) { res.writeHead(200, { 'content-type': TYPES[path.extname(k)] || 'application/octet-stream' }); return res.end(DATA[k]); } }
+    if (u.startsWith('/sysmex-ts/')) {
+      const f = path.join(APP, path.normalize(u.slice('/sysmex-ts/'.length) || 'index.html'));
+      if (f.startsWith(APP) && fs.existsSync(f) && fs.statSync(f).isFile()) { res.writeHead(200, { 'content-type': TYPES[path.extname(f)] || 'application/octet-stream' }); return res.end(fs.readFileSync(f)); }
+    }
+    res.writeHead(404); res.end();
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const base = 'http://127.0.0.1:' + srv.address().port;
+  const br = await chromium.launch();
+
+  const errs = [];
+  const newPortal = async () => {
+    const ctx = await br.newContext({ viewport: { width: 390, height: 844 } });
+    await ctx.route('**/*', r => r.request().url().startsWith(base) ? r.continue() : r.abort());
+    const p = await ctx.newPage(); p.on('pageerror', e => errs.push(e.message));
+    await p.goto(base + '/fs-talk/');
+    return { ctx, p };
+  };
+  const sil = async p => { for (const f of p.frames()) if (/\/sysmex-ts\//.test(f.url())) return f; return null; };
+  const waitState = async (p, want, ms = 8000) => {
+    const t = Date.now();
+    while (Date.now() - t < ms) {
+      const f = await sil(p);
+      if (f) { try { const s = await f.evaluate(() => ({ locked: document.body.classList.contains('locked'), home: !!document.querySelector('.dev'), text: (document.querySelector('#view') || document.body).innerText.slice(0, 120) })); if (want(s)) return s; } catch (e) {} }
+      await sleep(150);
+    }
+    const f = await sil(p); return f ? f.evaluate(() => ({ locked: document.body.classList.contains('locked'), home: !!document.querySelector('.dev'), text: (document.querySelector('#view') || document.body).innerText.slice(0, 120) })).catch(() => null) : null;
+  };
+
+  console.log('① 승인 직원 — 포털이 넣은 열쇠로 비밀번호 없이 열림');
+  let { ctx, p } = await newPortal();
+  await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() + 72 * 3600e3), [RAW_B64, SALT]);
+  await p.evaluate(() => window.P.open());
+  let s = await waitState(p, x => x && x.home);
+  ok(s && s.home && !s.locked, '홈(장비 목록) 표시');
+  let f = await sil(p);
+  ok(await f.evaluate(async () => { try { await crypto.subtle.exportKey('raw', KEY); return false; } catch (e) { return true; } }), '앱 메모리의 열쇠도 꺼낼 수 없음');
+  ok(await f.evaluate(() => localStorage.getItem('sysmex-ts-key') === null), 'localStorage 에 열쇠 원문 없음');
+
+  console.log('② 승인 취소·열쇠 회수 — 열린 화면이 바로 잠김');
+  await f.evaluate(() => caches.open('ts-data-test').then(() => caches.open('ts-shell-test')));
+  await p.evaluate(() => window.P.revoke());
+  s = await waitState(p, x => x && x.locked);
+  ok(s && s.locked && !s.home, '잠금 화면으로 바뀜(장비 목록 사라짐)');
+  f = await sil(p);
+  ok(await f.evaluate(() => KEY === null && META === null), '메모리의 열쇠·풀린 데이터 비움(새로 열림)');
+  const cs = await f.evaluate(() => caches.keys());
+  ok(!cs.includes('ts-data-test') && cs.includes('ts-shell-test'), '암호문 캐시(ts-data-*)만 지움, 앱 화면 캐시는 그대로');
+  await ctx.close();
+
+  console.log('③ 기한 지남(오프라인 72시간 초과) — 열리지 않음');
+  ({ ctx, p } = await newPortal());
+  await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() - 1000), [RAW_B64, SALT]);
+  await p.evaluate(() => window.P.open());
+  s = await waitState(p, x => x && x.locked, 4000);
+  ok(s && s.locked && !s.home, '기한 지난 열쇠 → 잠금');
+  await ctx.close();
+
+  console.log('④ 열린 채로 열쇠가 사라짐(알림을 놓침) — 화면으로 돌아올 때 다시 확인해 잠금');
+  ({ ctx, p } = await newPortal());
+  await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() + 72 * 3600e3), [RAW_B64, SALT]);
+  await p.evaluate(() => window.P.open());
+  s = await waitState(p, x => x && x.home);
+  await p.evaluate(() => window.P.dropSilently());
+  f = await sil(p);
+  await f.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' }); document.dispatchEvent(new Event('visibilitychange')); });
+  s = await waitState(p, x => x && x.locked);
+  ok(s && s.locked, 'visibilitychange 다시 확인 → 잠금');
+  await ctx.close();
+
+  console.log('⑤ 비밀번호를 바꿈(salt 다름) — 예전 열쇠로 열리지 않음');
+  ({ ctx, p } = await newPortal());
+  await p.evaluate(([raw]) => window.P.put(raw, 'b3RoZXItc2FsdA==', Date.now() + 72 * 3600e3), [RAW_B64]);
+  await p.evaluate(() => window.P.open());
+  s = await waitState(p, x => x && x.locked, 4000);
+  ok(s && s.locked && !s.home, 'salt 다름 → 잠금');
+  await ctx.close();
+
+  console.log('⑥ 포털 376 이전(예전 자리 localStorage) — 넘어가는 동안 계속 열림');
+  ({ ctx, p } = await newPortal());
+  await p.evaluate(([raw, salt]) => localStorage.setItem('sysmex-ts-key', JSON.stringify({ k: raw, until: Date.now() + 30 * 864e5, salt, by: 'portal' })), [RAW_B64, SALT]);
+  await p.evaluate(() => window.P.open());
+  s = await waitState(p, x => x && x.home);
+  ok(s && s.home, '예전 자리 열쇠로 열림(호환)');
+  await ctx.close();
+
+  console.log('⑦ 포털 밖(주소로 바로) — 열쇠가 있어도 열지 않음');
+  ({ ctx, p } = await newPortal());
+  await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() + 72 * 3600e3), [RAW_B64, SALT]);
+  await p.goto(base + '/sysmex-ts/index.html');
+  await sleep(1200);
+  const txt = await p.evaluate(() => document.body.innerText);
+  ok(/FS Portal에서 열어 주세요/.test(txt) && !(await p.evaluate(() => !!document.querySelector('.dev'))), '「FS Portal에서 열어 주세요」만 표시');
+  await ctx.close();
+
+  ok(errs.length === 0, '페이지 오류 없음' + (errs.length ? ': ' + errs.slice(0, 3).join(' | ') : ''));
+  await br.close(); srv.close();
+  console.log('\nkey_access: 통과 ' + pass + ' · 실패 ' + fail);
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });

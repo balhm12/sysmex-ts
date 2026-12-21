@@ -1,0 +1,20 @@
+{
+  "_설명": "보안 변경 독립 검토 대상 (P0-02, fs-talk 와 같은 게이트). paths = 이 경로가 바뀌면 대상. scan = 이 파일은 바뀐 줄에 keywords 가 있을 때만 대상(화면·문구 변경은 그대로). 고칠 때도 이 파일이 대상이라 Codex 검토를 받는다.",
+  "paths": [
+    ".github/**",
+    "tools/**",
+    "sw.js",
+    "data/_auth.json",
+    "AGENTS.md",
+    "tests/**"
+  ],
+  "scan": ["*.html", "*.js", "**/*.html", "**/*.js"],
+  "keywords": [
+    "KEY_STORE|KEY_DB|KEY_BC|sysmex-ts-key",
+    "\\b(recallKey|forgetKey|checkKey|lockNow|recheckKey|keyStore|keyDb|openSealed|deriveKey|inPortal)\\b",
+    "crypto\\.subtle|indexedDB|BroadcastChannel",
+    "_auth\\.json|\\bAUTH\\.|\\bKEY\\s*=",
+    "caches\\.(delete|open|keys)",
+    "PORTAL_URL|window\\.parent|window\\.top|postMessage"
+  ]
+}
