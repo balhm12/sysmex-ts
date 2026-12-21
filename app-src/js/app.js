@@ -172,6 +172,7 @@ function lockNow() {
   if (locking) return;
   locking = true;
   KEY = null; META = null; INDEX = null; INDEXP = null; CACHE = {}; CASES = {};
+  CBOX = null; PM = null; FB_CTX = null;   // 따로 붙들고 있던 사례 묶음·PM 체크리스트·의견 대상도 (Codex 재검토)
   try { window.removeEventListener('hashchange', route); } catch (e) { /* 무시 */ }
   try {
     document.body.classList.add('locked');

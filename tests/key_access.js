@@ -111,11 +111,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await p.evaluate(() => window.P.open());
   s = await waitState(p, x => x && x.home);
   f = await sil(p);
-  await f.evaluate(() => { caches.keys = () => new Promise(() => {}); });   // CacheStorage 가 멈춘 상황
+  await f.evaluate(() => { caches.keys = () => new Promise(() => {}); CBOX = { cases: [{ t: '합성 사례' }] }; PM = { items: [{ group: '합성' }] }; FB_CTX = { dev: 'TST', en: 'E1' }; });   // CacheStorage 가 멈춘 상황 + 사례·PM 을 연 뒤(합성 값)
   await p.evaluate(() => window.P.revoke());   // 열쇠 삭제 + 알림
   await sleep(300);
-  const st2 = await f.evaluate(() => ({ key: KEY === null, meta: META === null, idx: INDEX === null, home: !!document.querySelector('.dev'), locked: document.body.classList.contains('locked') }));
+  const st2 = await f.evaluate(() => ({ key: KEY === null, meta: META === null, idx: INDEX === null, home: !!document.querySelector('.dev'), locked: document.body.classList.contains('locked'), other: CBOX === null && PM === null && FB_CTX === null }));
   ok(st2.key && st2.meta && st2.idx && !st2.home && st2.locked, '0.3초 안에 열쇠·풀린 데이터·장비 목록 비움(새로 열기 전)');
+  ok(st2.other, '따로 붙든 사례 묶음(CBOX)·PM 체크리스트(PM)·의견 대상(FB_CTX)도 비움');
   await f.evaluate(() => { location.hash = '#/d/TST'; });
   await sleep(200);
   ok(await f.evaluate(() => !document.querySelector('.dev') && document.body.classList.contains('locked')), '잠긴 뒤 화면 이동(주소 #)으로도 데이터가 다시 그려지지 않음');
