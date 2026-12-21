@@ -179,6 +179,7 @@ function lockNow() {
     if (backEl) backEl.hidden = true;
     view.innerHTML = '<div class="card lock"><h2>실마리가 잠겼습니다</h2>' +
       '<p class="muted">FS Portal에서 승인을 다시 확인하고 있습니다.</p></div>';
+    view = document.createElement('div');   // 받는 중이던 화면 그리기가 끝나도 잠금 화면 위에 그려지지 않게(떨어진 칸으로)
   } catch (e) { /* 화면이 아직 없음 */ }
   var gone = false, done = function () { if (!gone) { gone = true; location.reload(); } };
   setTimeout(done, 3000);   // 캐시 지우기가 멈춰도 새로 연다
@@ -200,6 +201,9 @@ function recheckKey() {
 setInterval(recheckKey, 5 * 60e3);
 document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') recheckKey(); });
 
+/* 잠긴 뒤 끝나는 데이터 읽기: 결과를 넘기지도 오류를 내지도 않고 멈춘다(곧 새로 열림) */
+function HALT() { return new Promise(function () {}); }
+
 function getJSON(path) {
   // 단일 파일 빌드: 데이터가 문서 안에 들어 있다.
   // 문서에 박혀 있어도 여기서 부르기 전까지는 파싱 비용이 들지 않는다.
@@ -216,12 +220,17 @@ function getJSON(path) {
       if (!r.ok) throw new Error(path + ' ' + r.status);
       return r.arrayBuffer();
     }).then(function (buf) {
+      if (locking || !KEY) return HALT();
       return openSealed(KEY, buf);
     }).then(function (raw) {
+      if (locking) return HALT();
       // 잠그기 전에 gzip 으로 줄여 두었다 (암호문은 압축이 안 되므로 순서가 그렇다)
       if (!AUTH.gz) return JSON.parse(new TextDecoder().decode(raw));
       return new Response(new Blob([raw]).stream()
         .pipeThrough(new DecompressionStream('gzip'))).json();
+    }).then(function (o) {
+      if (locking) return HALT();   // 받는 사이 잠겼으면 풀린 내용을 넘기지 않는다(Codex 검토) — 곧 새로 여니 끝나지 않게 둔다
+      return o;
     });
   }
   return fetch(DATA + path, { cache: 'no-cache' }).then(function (r) {

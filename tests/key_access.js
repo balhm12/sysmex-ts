@@ -40,7 +40,7 @@ window.P={
 </script>`;
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.enc': 'application/octet-stream' };
-let pass = 0, fail = 0;
+let pass = 0, fail = 0, SLOW_INDEX = 0;   // SLOW_INDEX: 검색 목록 응답을 늦춰 「받는 중」을 만든다
 const ok = (c, m) => { if (c) { pass++; console.log('  ok  ' + m); } else { fail++; console.log('  FAIL ' + m); } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -52,7 +52,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const srv = http.createServer((req, res) => {
     const u = decodeURIComponent(req.url.split('?')[0]);
     if (u === '/fs-talk/' || u === '/fs-talk/index.html') { res.writeHead(200, { 'content-type': TYPES['.html'] }); return res.end(PORTAL); }
-    if (u.startsWith('/sysmex-ts/data/')) { const k = u.slice('/sysmex-ts/data/'.length); if (DATA[k]) { res.writeHead(200, { 'content-type': TYPES[path.extname(k)] || 'application/octet-stream' }); return res.end(DATA[k]); } }
+    if (u.startsWith('/sysmex-ts/data/')) { const k = u.slice('/sysmex-ts/data/'.length); if (DATA[k]) { const send = () => { res.writeHead(200, { 'content-type': TYPES[path.extname(k)] || 'application/octet-stream' }); res.end(DATA[k]); }; return k === 'search-index.json.enc' && SLOW_INDEX ? setTimeout(send, SLOW_INDEX) : send(); } }
     if (u.startsWith('/sysmex-ts/')) {
       const f = path.join(APP, path.normalize(u.slice('/sysmex-ts/'.length) || 'index.html'));
       if (f.startsWith(APP) && fs.existsSync(f) && fs.statSync(f).isFile()) { res.writeHead(200, { 'content-type': TYPES[path.extname(f)] || 'application/octet-stream' }); return res.end(fs.readFileSync(f)); }
@@ -120,6 +120,22 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ok(await f.evaluate(() => !document.querySelector('.dev') && document.body.classList.contains('locked')), '잠긴 뒤 화면 이동(주소 #)으로도 데이터가 다시 그려지지 않음');
   s = await waitState(p, x => x && x.locked && !/잠겼습니다/.test(x.text), 6000);
   ok(s && s.locked, '캐시 지우기가 멈춰도 3초 뒤 새로 열려 잠금 화면');
+  await ctx.close();
+
+  console.log('②-3 검색 목록을 받는 중에 회수 — 다 받은 뒤에도 채우지 않음 (Codex 검토)');
+  SLOW_INDEX = 1500;
+  ({ ctx, p } = await newPortal());
+  await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() + 30 * 60e3), [RAW_B64, SALT]);
+  await p.evaluate(() => window.P.open());
+  s = await waitState(p, x => x && x.home);
+  f = await sil(p);
+  await f.evaluate(() => { caches.keys = () => new Promise(() => {}); });   // 새로 열기를 3초 늦춤(캐시 정리가 멈춘 상황)
+  ok(await f.evaluate(() => INDEX === null), '시작 직후 — 검색 목록은 아직 받는 중');
+  await p.evaluate(() => window.P.revoke());
+  await sleep(1900);   // 검색 목록 응답(1.5초) 뒤, 새로 열기(3초) 전
+  const st3 = await f.evaluate(() => ({ idx: INDEX, home: !!document.querySelector('.dev'), lockMsg: /실마리가 잠겼습니다/.test(document.body.innerText) }));
+  ok(st3.idx === null && !st3.home && st3.lockMsg, '응답이 늦게 와도 검색 목록을 채우지 않고 잠금 화면 유지');
+  SLOW_INDEX = 0;
   await ctx.close();
 
   console.log('③ 기한 지남(연결이 끊긴 뒤 30분 — 오프라인 유예 없음) — 열리지 않음');
