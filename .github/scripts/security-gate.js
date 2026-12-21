@@ -7,9 +7,9 @@
  *     - 검토 상태는 Codex 앱(앱 id·봇 계정 id 고정)이 만든 「요약 댓글」 하나(가장 먼저 만든 것)만 읽는다
  *       — 같은 봇이 작업 요청에 답한 다른 댓글에 표시를 넣어도 쓰지 않는다
  *     - 요약 댓글이 최종 커밋을 푸시한 뒤에 고쳐졌는지 GitHub 의 푸시 기록(activity)으로 확인
- *     - 지적이 있던 검토: 봇의 PR 리뷰(GitHub 가 커밋을 붙임)가 최종 커밋에 있어야 하고,
- *       미해결 여부는 댓글의 값이 아니라 리뷰 스레드의 해결 상태(GraphQL)를 직접 센다
- *     - 지적이 없던 검토: 봇의 👍 반응이 있어야 한다
+ *     - 미해결 여부는 댓글의 값이 아니라 리뷰 스레드의 해결 상태(GraphQL)를 직접 센다
+ *     - 최종 커밋 검토 기록이 푸시 뒤에 하나 있어야 한다: 봇의 PR 리뷰(commit_id = 최종 커밋) · 👍 반응 · 앱이 남긴
+ *       검토 영수증 댓글(「Reviewed commit: 최종 커밋」) 중 하나 — Codex 는 지적이 없을 때 👍 나 영수증 댓글만 남긴다
  *     하나라도 확인되지 않으면 통과시키지 않는다(대기)
  *  3) 결과를 PR 최종 커밋에 상태 `security-review` 로 남긴다 — 브랜치 보호에서 필수 검사로 걸면 미완료·불일치·지적 미해결이면 머지가 막힌다
  * 일반 UI 변경(대상 아님)은 바로 통과 — 지금 개발 방식 그대로.
@@ -66,7 +66,7 @@ function globRe(g) { return new RegExp('^' + g.split('**').map(s => s.split('*')
 /* 바뀐 줄(+/-)만 — 앞뒤 문맥 줄은 보지 않는다 */
 function changedLines(patch) { return String(patch || '').split('\n').filter(l => (l[0] === '+' || l[0] === '-') && !l.startsWith('+++') && !l.startsWith('---')).map(l => l.slice(1)); }
 
-const isBot = u => !!u && u.id === BOT_ID && u.type === 'Bot';
+const isBot = u => !!u && u.id === BOT_ID;   // 숫자 id 로만(반응 API 는 이 봇의 type 을 'User' 로 돌려준다)
 const ts = x => Date.parse(x || '') || 0;
 
 /* Codex 앱이 만든 요약 댓글(하나를 계속 고쳐 씀) — 가장 먼저 만든 것만. 그 밖의 봇 댓글에 든 표시는 쓰지 않는다 */
@@ -89,6 +89,8 @@ function codexEvidence({ comments, reviews, threads, reviewComments, reactions, 
     reviews: (reviews || []).filter(r => isBot(r.user) && String(r.body || '').includes(RECEIPT)).map(r => ({ commit: r.commit_id, at: r.submitted_at })),
     unresolved: Array.isArray(threads) ? threads.filter(t => !t.isResolved && botLine.has(t.firstCommentId)).length : null,
     thumbs: (reactions || []).filter(x => isBot(x.user) && x.content === '+1').map(x => x.created_at),
+    receipts: (comments || []).filter(c => c && isBot(c.user) && c.performed_via_github_app && c.performed_via_github_app.id === APP_ID && String(c.body || '').trimStart().startsWith(RECEIPT))
+      .map(c => { const m = /Reviewed commit:\**\s*`([0-9a-f]{7,40})`/.exec(c.body || ''); return { commit: m ? m[1] : '', at: c.created_at }; }),
     pushedAt: pushedAt || null,
   };
 }
@@ -120,9 +122,10 @@ function decide({ cfg, files, labels, headSha, codex }) {
   if (ev.unresolved == null) return P('Codex 지적 스레드를 확인하지 못함(' + short + ') — 다시 실행');
   if (ev.unresolved > 0) return { sensitive, hits, state: 'failure', desc: 'Codex 지적 미해결 ' + ev.unresolved + '건(' + short + ') — 고치거나 답한 뒤 해결 처리, 다시 검토' };
   if (sr && sr.commit_sha === headSha && sr.has_unresolved_findings) return { sensitive, hits, state: 'failure', desc: 'Codex 보안 검토 지적 미해결(' + short + ')' };
-  if (cr.has_any_findings !== false) {
-    if (!(ev.reviews || []).some(r => r.commit === headSha && ts(r.at) >= ts(ev.pushedAt))) return P('최종 커밋 ' + short + ' 에 대한 Codex PR 리뷰 기록이 없음 — 다시 검토 필요');
-  } else if (!(ev.thumbs || []).length) return P('Codex 「지적 없음」 👍 반응을 확인하지 못함(' + short + ')', 'thumbs');
+  const after = at => ts(at) >= ts(ev.pushedAt);
+  const receipt = (ev.reviews || []).some(r => r.commit === headSha && after(r.at)) || (ev.thumbs || []).some(after) ||
+    (ev.receipts || []).some(r => r.commit.length >= 7 && headSha.startsWith(r.commit) && after(r.at));
+  if (!receipt) return P('최종 커밋 ' + short + ' 의 Codex 검토 기록(PR 리뷰·👍·검토 영수증)을 푸시 뒤에서 찾지 못함 — 다시 검토 필요', 'thumbs');
   return { sensitive, hits, state: 'success', desc: 'Codex 독립 검토 완료 · 최종 커밋 ' + short + ' 일치 · 미해결 지적 없음' };
 }
 
