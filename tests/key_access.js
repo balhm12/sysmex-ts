@@ -64,8 +64,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const br = await chromium.launch();
 
   const errs = [];
-  const newPortal = async () => {
+  const newPortal = async (fixedTime) => {
     const ctx = await br.newContext({ viewport: { width: 390, height: 844 } });
+    if (fixedTime) await ctx.clock.setFixedTime(new Date(fixedTime));   // 날짜에 따라 달라지는 시나리오는 시계를 고정(Codex 검토 P2)
     await ctx.route('**/*', r => r.request().url().startsWith(base) ? r.continue() : r.abort());
     const p = await ctx.newPage(); p.on('pageerror', e => errs.push(e.message));
     await p.goto(base + '/fs-talk/');
@@ -103,6 +104,24 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ok(!cs.includes('ts-data-test') && cs.includes('ts-shell-test'), '암호문 캐시(ts-data-*)만 지움, 앱 화면 캐시는 그대로');
   await ctx.close();
 
+  console.log('②-2 캐시 지우기가 멈춰도 — 알림을 받는 즉시 화면·메모리를 비움');
+  ({ ctx, p } = await newPortal());
+  await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() + 30 * 60e3), [RAW_B64, SALT]);
+  await p.evaluate(() => window.P.open());
+  s = await waitState(p, x => x && x.home);
+  f = await sil(p);
+  await f.evaluate(() => { caches.keys = () => new Promise(() => {}); });   // CacheStorage 가 멈춘 상황
+  await p.evaluate(() => window.P.revoke());   // 열쇠 삭제 + 알림
+  await sleep(300);
+  const st2 = await f.evaluate(() => ({ key: KEY === null, meta: META === null, idx: INDEX === null, home: !!document.querySelector('.dev'), locked: document.body.classList.contains('locked') }));
+  ok(st2.key && st2.meta && st2.idx && !st2.home && st2.locked, '0.3초 안에 열쇠·풀린 데이터·장비 목록 비움(새로 열기 전)');
+  await f.evaluate(() => { location.hash = '#/d/TST'; });
+  await sleep(200);
+  ok(await f.evaluate(() => !document.querySelector('.dev') && document.body.classList.contains('locked')), '잠긴 뒤 화면 이동(주소 #)으로도 데이터가 다시 그려지지 않음');
+  s = await waitState(p, x => x && x.locked && !/잠겼습니다/.test(x.text), 6000);
+  ok(s && s.locked, '캐시 지우기가 멈춰도 3초 뒤 새로 열려 잠금 화면');
+  await ctx.close();
+
   console.log('③ 기한 지남(연결이 끊긴 뒤 30분 — 오프라인 유예 없음) — 열리지 않음');
   ({ ctx, p } = await newPortal());
   await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() - 1000), [RAW_B64, SALT]);
@@ -131,15 +150,21 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ok(s && s.locked && !s.home, 'salt 다름 → 잠금');
   await ctx.close();
 
-  console.log('⑥ 포털 376 이전(예전 자리 localStorage) — 넘어가는 동안 계속 열림');
-  ({ ctx, p } = await newPortal());
+  console.log('⑥ 포털 376 이전(예전 자리 localStorage) — 넘어가는 동안 계속 열림 (시계 2026-12-25 고정)');
+  ({ ctx, p } = await newPortal('2026-12-25T03:00:00Z'));
   await p.evaluate(([raw, salt]) => localStorage.setItem('sysmex-ts-key', JSON.stringify({ k: raw, until: Date.now() + 30 * 864e5, salt, by: 'portal' })), [RAW_B64, SALT]);
   await p.evaluate(() => window.P.open());
   s = await waitState(p, x => x && x.home);
   ok(s && s.home, '예전 자리 열쇠로 열림(호환)');
   await ctx.close();
 
-  ok(/var LEGACY_UNTIL = Date\.UTC\(2027, 0, 1\);/.test(appJs) && /if \(Date\.now\(\) >= LEGACY_UNTIL\) return null;/.test(appJs), '예전 자리 읽기는 2026-12-31 까지만(마감 뒤 읽지 않음)');
+  console.log('⑥-2 마감 뒤(시계 2027-01-02 고정) — 예전 자리 열쇠로 열리지 않음');
+  ({ ctx, p } = await newPortal('2027-01-02T03:00:00Z'));
+  await p.evaluate(([raw, salt]) => localStorage.setItem('sysmex-ts-key', JSON.stringify({ k: raw, until: Date.now() + 30 * 864e5, salt, by: 'portal' })), [RAW_B64, SALT]);
+  await p.evaluate(() => window.P.open());
+  s = await waitState(p, x => x && x.locked, 4000);
+  ok(s && s.locked && !s.home, '2026-12-31 이 지나면 예전 자리 열쇠를 읽지 않음');
+  await ctx.close();
 
   console.log('⑦ 포털 밖(주소로 바로) — 열쇠가 있어도 열지 않음');
   ({ ctx, p } = await newPortal());

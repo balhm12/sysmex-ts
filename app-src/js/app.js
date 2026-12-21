@@ -165,13 +165,23 @@ function forgetKey() {
   return keyStore('del').catch(function () {});   // 맞지 않는 열쇠 — 포털이 다음에 열 때 다시 넣는다
 }
 
-/* 열쇠가 회수·만료되면 바로 잠근다: 메모리의 풀린 데이터는 새로 열어 비우고, 암호문 캐시도 지운다 */
+/* 열쇠가 회수·만료되면 바로 잠근다. 풀린 데이터와 화면은 **그 자리에서**(동기) 비우고 화면 이동을 막는다 —
+   캐시 지우기·새로 열기는 그 뒤의 정리라서 느리거나 멈춰도 잠금이 늦어지지 않는다(Codex 검토 P1, 2026-12-21). */
 var locking = false;
 function lockNow() {
   if (locking) return;
   locking = true;
-  KEY = null;
-  var done = function () { location.reload(); };
+  KEY = null; META = null; INDEX = null; INDEXP = null; CACHE = {}; CASES = {};
+  try { window.removeEventListener('hashchange', route); } catch (e) { /* 무시 */ }
+  try {
+    document.body.classList.add('locked');
+    if (homeEl) homeEl.hidden = true;
+    if (backEl) backEl.hidden = true;
+    view.innerHTML = '<div class="card lock"><h2>실마리가 잠겼습니다</h2>' +
+      '<p class="muted">FS Portal에서 승인을 다시 확인하고 있습니다.</p></div>';
+  } catch (e) { /* 화면이 아직 없음 */ }
+  var gone = false, done = function () { if (!gone) { gone = true; location.reload(); } };
+  setTimeout(done, 3000);   // 캐시 지우기가 멈춰도 새로 연다
   if (window.caches && caches.keys) {
     caches.keys().then(function (ks) {
       return Promise.all(ks.filter(function (k) { return /^ts-data-/.test(k); })
@@ -1910,6 +1920,7 @@ function curDev() {
   return '';
 }
 function route() {
+  if (locking) return;   // 잠긴 뒤에는 화면을 그리지 않는다
   var cd = curDev();
   qEl.setAttribute('placeholder', cd ? cd + ' 안에서 Error·코드·증상 찾기' : PH_DEFAULT);
   subEl.className = '';          // 홈에서 붙인 '문구' 서식을 되돌린다
