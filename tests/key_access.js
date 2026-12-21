@@ -94,7 +94,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ok(await f.evaluate(() => localStorage.getItem('sysmex-ts-key') === null), 'localStorage 에 열쇠 원문 없음');
 
   console.log('② 승인 취소·열쇠 회수 — 열린 화면이 바로 잠김');
-  await f.evaluate(() => caches.open('ts-data-test').then(() => caches.open('ts-shell-test')));
+  await f.evaluate(async () => {   // sw.js 와 같은 배치: 암호문 캐시 + 앱 화면 캐시(설치 때 devices·search-index 도 들어감)
+    await caches.open('ts-data-test');
+    const sh = await caches.open('ts-shell-test'), b = location.origin + '/sysmex-ts/';
+    await sh.put(new Request(b + 'index.html'), new Response('shell'));
+    await sh.put(new Request(b + 'data/devices.json.enc'), new Response('enc'));
+    await sh.put(new Request(b + 'data/search-index.json.enc'), new Response('enc'));
+  });
   await p.evaluate(() => window.P.revoke());
   s = await waitState(p, x => x && x.locked);
   ok(s && s.locked && !s.home, '잠금 화면으로 바뀜(장비 목록 사라짐)');
@@ -102,7 +108,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   f = await sil(p);
   ok(s && await f.evaluate(() => KEY === null && META === null), '메모리의 열쇠·풀린 데이터 비움(새로 열림)');
   const cs = await f.evaluate(() => caches.keys());
-  ok(!cs.includes('ts-data-test') && cs.includes('ts-shell-test'), '암호문 캐시(ts-data-*)만 지움, 앱 화면 캐시는 그대로');
+  ok(!cs.includes('ts-data-test') && cs.includes('ts-shell-test'), '암호문 캐시(ts-data-*)는 지우고 앱 화면 캐시는 남김');
+  const shk = await f.evaluate(async () => (await (await caches.open('ts-shell-test')).keys()).map(r => new URL(r.url).pathname));
+  ok(shk.includes('/sysmex-ts/index.html') && !shk.some(u => /\/data\//.test(u)), '앱 화면 캐시 안의 암호문(/data/)도 지움, 화면 파일은 그대로 (Codex 재검토)');
   await ctx.close();
 
   console.log('②-2 캐시 지우기가 멈춰도 — 알림을 받는 즉시 화면·메모리를 비움');

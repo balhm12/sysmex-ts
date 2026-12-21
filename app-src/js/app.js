@@ -194,8 +194,18 @@ function lockNow() {
   setTimeout(done, 3000);   // 캐시 지우기가 멈춰도 새로 연다
   if (window.caches && caches.keys) {
     caches.keys().then(function (ks) {
-      return Promise.all(ks.filter(function (k) { return /^ts-data-/.test(k); })
-        .map(function (k) { return caches.delete(k); }));
+      // 암호문 캐시(ts-data-*)는 통째로, 앱 화면 캐시(ts-shell-*)는 그 안의 /data/ 항목만 — sw.js 가 설치 때
+      // devices·search-index 를 앱 화면 캐시에 넣기 때문(Codex 재검토). 앱 화면 파일은 그대로 둔다.
+      return Promise.all(ks.map(function (k) {
+        if (/^ts-data-/.test(k)) return caches.delete(k);
+        if (!/^ts-shell-/.test(k)) return null;
+        return caches.open(k).then(function (c) {
+          return c.keys().then(function (rs) {
+            return Promise.all(rs.filter(function (r) { try { return /\/data\//.test(new URL(r.url).pathname); } catch (e) { return false; } })
+              .map(function (r) { return c.delete(r); }));
+          });
+        });
+      }));
     }).catch(function () {}).then(done);
   } else done();
 }
