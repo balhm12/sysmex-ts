@@ -120,10 +120,11 @@ function checkKey(key) {
 
 /* 2026-12-21 (FS Portal 376 · P0-01 실마리 접근 보안): 열쇠는 포털이 넣어 준다.
    저장 자리 = IndexedDB 'sysmex-ts-key' / 저장소 'k' / 열쇠 'cur' = {key: CryptoKey(꺼낼 수 없음), salt, until, ok, by, fp}
-   (fs-talk index.html 의 SIL_DB·silKeyStore 와 같은 이름 — 같은 출처라 함께 쓴다). until = 포털이 마지막으로 승인을 확인한 때 + 72시간.
+   (fs-talk index.html 의 SIL_DB·silKeyStore 와 같은 이름 — 같은 출처라 함께 쓴다). until = 포털이 마지막으로 온라인에서 승인을 확인한 때 + 30분(오프라인 유예 없음 — 연결돼 있으면 포털이 10분마다 이어 간다).
    포털이 승인 취소·열쇠 회수를 알리면(BroadcastChannel 'sysmex-ts-key' {t:'revoke'}) 이 화면은 바로 잠기고 풀린 데이터·암호문 캐시를 지운다.
    예전 자리(localStorage 'sysmex-ts-key')는 포털이 아직 376 이전이거나 IndexedDB 를 못 쓸 때만 읽는다 — 이 앱은 열쇠를 쓰지 않는다. */
 var KEY_DB = 'sysmex-ts-key', KEY_BC = 'sysmex-ts-key';
+var LEGACY_UNTIL = Date.UTC(2027, 0, 1);   // 예전 자리(localStorage 30일 원문) 읽기 마감 — 포털 376 배포 뒤 열흘
 function keyDb() {
   return new Promise(function (res, rej) {
     if (!window.indexedDB) { rej(new Error('no idb')); return; }
@@ -150,6 +151,8 @@ function keyStore(mode) {
 function recallKey() {
   return keyStore('get').catch(function () { return null; }).then(function (r) {
     if (r && r.key && r.until > Date.now() && r.salt === AUTH.salt) return r.key;   // 비밀번호가 바뀌면 salt 가 바뀐다
+    // 예전 자리: 포털 376 이 퍼지는 동안만(오프라인 유예 없음 결정 — 2026-12-31 이 지나면 읽지 않는다)
+    if (Date.now() >= LEGACY_UNTIL) return null;
     var s;
     try { s = JSON.parse(localStorage.getItem(KEY_STORE) || 'null'); } catch (e) { s = null; }
     if (!s || !s.k || s.until < Date.now() || s.salt !== AUTH.salt) return null;

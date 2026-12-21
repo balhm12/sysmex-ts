@@ -84,7 +84,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   console.log('① 승인 직원 — 포털이 넣은 열쇠로 비밀번호 없이 열림');
   let { ctx, p } = await newPortal();
-  await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() + 72 * 3600e3), [RAW_B64, SALT]);
+  await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() + 30 * 60e3), [RAW_B64, SALT]);
   await p.evaluate(() => window.P.open());
   let s = await waitState(p, x => x && x.home);
   ok(s && s.home && !s.locked, '홈(장비 목록) 표시');
@@ -103,7 +103,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ok(!cs.includes('ts-data-test') && cs.includes('ts-shell-test'), '암호문 캐시(ts-data-*)만 지움, 앱 화면 캐시는 그대로');
   await ctx.close();
 
-  console.log('③ 기한 지남(오프라인 72시간 초과) — 열리지 않음');
+  console.log('③ 기한 지남(연결이 끊긴 뒤 30분 — 오프라인 유예 없음) — 열리지 않음');
   ({ ctx, p } = await newPortal());
   await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() - 1000), [RAW_B64, SALT]);
   await p.evaluate(() => window.P.open());
@@ -113,7 +113,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   console.log('④ 열린 채로 열쇠가 사라짐(알림을 놓침) — 화면으로 돌아올 때 다시 확인해 잠금');
   ({ ctx, p } = await newPortal());
-  await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() + 72 * 3600e3), [RAW_B64, SALT]);
+  await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() + 30 * 60e3), [RAW_B64, SALT]);
   await p.evaluate(() => window.P.open());
   s = await waitState(p, x => x && x.home);
   await p.evaluate(() => window.P.dropSilently());
@@ -125,7 +125,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   console.log('⑤ 비밀번호를 바꿈(salt 다름) — 예전 열쇠로 열리지 않음');
   ({ ctx, p } = await newPortal());
-  await p.evaluate(([raw]) => window.P.put(raw, 'b3RoZXItc2FsdA==', Date.now() + 72 * 3600e3), [RAW_B64]);
+  await p.evaluate(([raw]) => window.P.put(raw, 'b3RoZXItc2FsdA==', Date.now() + 30 * 60e3), [RAW_B64]);
   await p.evaluate(() => window.P.open());
   s = await waitState(p, x => x && x.locked, 4000);
   ok(s && s.locked && !s.home, 'salt 다름 → 잠금');
@@ -139,9 +139,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ok(s && s.home, '예전 자리 열쇠로 열림(호환)');
   await ctx.close();
 
+  ok(/var LEGACY_UNTIL = Date\.UTC\(2027, 0, 1\);/.test(appJs) && /if \(Date\.now\(\) >= LEGACY_UNTIL\) return null;/.test(appJs), '예전 자리 읽기는 2026-12-31 까지만(마감 뒤 읽지 않음)');
+
   console.log('⑦ 포털 밖(주소로 바로) — 열쇠가 있어도 열지 않음');
   ({ ctx, p } = await newPortal());
-  await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() + 72 * 3600e3), [RAW_B64, SALT]);
+  await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() + 30 * 60e3), [RAW_B64, SALT]);
   await p.goto(base + '/sysmex-ts/index.html');
   await sleep(1200);
   const txt = await p.evaluate(() => document.body.innerText);

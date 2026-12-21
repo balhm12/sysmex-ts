@@ -118,26 +118,77 @@ function checkKey(key) {
     .then(function () { return true; }, function () { return false; });
 }
 
-/* 현장에서 매번 치게 하면 쓰지 않게 된다. 이 기기에 키를 넣어 두되 기한을 준다. */
-function rememberKey(key) {
-  return crypto.subtle.exportKey('raw', key).then(function (raw) {
-    try {
-      localStorage.setItem(KEY_STORE, JSON.stringify(
-        { k: bufb64(raw), until: Date.now() + 30 * 864e5, salt: AUTH.salt }));
-    } catch (e) { /* 저장 못 해도 이번 세션은 돈다 */ }
+/* 2026-12-21 (FS Portal 376 · P0-01 실마리 접근 보안): 열쇠는 포털이 넣어 준다.
+   저장 자리 = IndexedDB 'sysmex-ts-key' / 저장소 'k' / 열쇠 'cur' = {key: CryptoKey(꺼낼 수 없음), salt, until, ok, by, fp}
+   (fs-talk index.html 의 SIL_DB·silKeyStore 와 같은 이름 — 같은 출처라 함께 쓴다). until = 포털이 마지막으로 온라인에서 승인을 확인한 때 + 30분(오프라인 유예 없음 — 연결돼 있으면 포털이 10분마다 이어 간다).
+   포털이 승인 취소·열쇠 회수를 알리면(BroadcastChannel 'sysmex-ts-key' {t:'revoke'}) 이 화면은 바로 잠기고 풀린 데이터·암호문 캐시를 지운다.
+   예전 자리(localStorage 'sysmex-ts-key')는 포털이 아직 376 이전이거나 IndexedDB 를 못 쓸 때만 읽는다 — 이 앱은 열쇠를 쓰지 않는다. */
+var KEY_DB = 'sysmex-ts-key', KEY_BC = 'sysmex-ts-key';
+var LEGACY_UNTIL = Date.UTC(2027, 0, 1);   // 예전 자리(localStorage 30일 원문) 읽기 마감 — 포털 376 배포 뒤 열흘
+function keyDb() {
+  return new Promise(function (res, rej) {
+    if (!window.indexedDB) { rej(new Error('no idb')); return; }
+    var q = indexedDB.open(KEY_DB, 1);
+    q.onupgradeneeded = function () { try { q.result.createObjectStore('k'); } catch (e) { /* 이미 있음 */ } };
+    q.onsuccess = function () { res(q.result); };
+    q.onerror = function () { rej(q.error); };
+    q.onblocked = function () { rej(new Error('idb blocked')); };
+  });
+}
+function keyStore(mode) {
+  return keyDb().then(function (db) {
+    return new Promise(function (res, rej) {
+      var t = db.transaction('k', mode === 'get' ? 'readonly' : 'readwrite'), st = t.objectStore('k');
+      var q = mode === 'get' ? st.get('cur') : st.delete('cur');
+      q.onsuccess = function () { res(q.result); };
+      q.onerror = function () { rej(q.error); };
+    }).then(function (v) { try { db.close(); } catch (e) {} return v; },
+            function (e) { try { db.close(); } catch (x) {} throw e; });
   });
 }
 
+/* 이 기기에 유효한 열쇠가 있으면 CryptoKey, 없으면 null (Promise) */
 function recallKey() {
-  var s;
-  try { s = JSON.parse(localStorage.getItem(KEY_STORE) || 'null'); } catch (e) { return null; }
-  if (!s || s.until < Date.now() || s.salt !== AUTH.salt) return null;   // 비밀번호가 바뀌면 salt 가 바뀐다
-  return crypto.subtle.importKey('raw', b64buf(s.k), 'AES-GCM', true, ['decrypt']);
+  return keyStore('get').catch(function () { return null; }).then(function (r) {
+    if (r && r.key && r.until > Date.now() && r.salt === AUTH.salt) return r.key;   // 비밀번호가 바뀌면 salt 가 바뀐다
+    // 예전 자리: 포털 376 이 퍼지는 동안만(오프라인 유예 없음 결정 — 2026-12-31 이 지나면 읽지 않는다)
+    if (Date.now() >= LEGACY_UNTIL) return null;
+    var s;
+    try { s = JSON.parse(localStorage.getItem(KEY_STORE) || 'null'); } catch (e) { s = null; }
+    if (!s || !s.k || s.until < Date.now() || s.salt !== AUTH.salt) return null;
+    return crypto.subtle.importKey('raw', b64buf(s.k), 'AES-GCM', false, ['decrypt']);
+  });
 }
 
 function forgetKey() {
   try { localStorage.removeItem(KEY_STORE); } catch (e) { /* 무시 */ }
+  return keyStore('del').catch(function () {});   // 맞지 않는 열쇠 — 포털이 다음에 열 때 다시 넣는다
 }
+
+/* 열쇠가 회수·만료되면 바로 잠근다: 메모리의 풀린 데이터는 새로 열어 비우고, 암호문 캐시도 지운다 */
+var locking = false;
+function lockNow() {
+  if (locking) return;
+  locking = true;
+  KEY = null;
+  var done = function () { location.reload(); };
+  if (window.caches && caches.keys) {
+    caches.keys().then(function (ks) {
+      return Promise.all(ks.filter(function (k) { return /^ts-data-/.test(k); })
+        .map(function (k) { return caches.delete(k); }));
+    }).catch(function () {}).then(done);
+  } else done();
+}
+try {
+  var keyBc = new BroadcastChannel(KEY_BC);
+  keyBc.onmessage = function (e) { if (e && e.data && e.data.t === 'revoke' && (KEY || AUTH)) lockNow(); };
+} catch (e) { /* BroadcastChannel 이 없는 브라우저 — 아래 주기 확인으로 잠근다 */ }
+function recheckKey() {
+  if (!KEY || !AUTH) return;
+  recallKey().then(function (k) { if (!k) lockNow(); }, function () {});
+}
+setInterval(recheckKey, 5 * 60e3);
+document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') recheckKey(); });
 
 function getJSON(path) {
   // 단일 파일 빌드: 데이터가 문서 안에 들어 있다.
@@ -2012,9 +2063,8 @@ function askPassword(msg) {
     '</div>';
   var tries = 0;
   function tryKey() {
-    var p = recallKey();
-    if (!p) return Promise.resolve(false);
-    return Promise.resolve(p).then(function (k) {
+    return recallKey().then(function (k) {
+      if (!k) return false;
       return checkKey(k).then(function (good) {
         if (!good) return false;
         KEY = k;
@@ -2106,9 +2156,8 @@ fetch(DATA + '_auth.json', { cache: 'no-cache' })
     if (!a || !window.crypto || !crypto.subtle) return start();
     AUTH = a;
     if (!inPortal()) return askPassword('');   // 포털 밖에서는 열쇠가 있어도 열지 않는다
-    var p = recallKey();
-    if (!p) return askPassword('');
-    return Promise.resolve(p).then(function (k) {
+    return recallKey().then(function (k) {
+      if (!k) return askPassword('');
       return checkKey(k).then(function (good) {
         if (!good) { forgetKey(); return askPassword(''); }
         KEY = k;
