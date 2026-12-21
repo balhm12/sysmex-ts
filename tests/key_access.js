@@ -98,8 +98,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await p.evaluate(() => window.P.revoke());
   s = await waitState(p, x => x && x.locked);
   ok(s && s.locked && !s.home, '잠금 화면으로 바뀜(장비 목록 사라짐)');
+  s = await waitState(p, x => x && x.locked && !/잠겼습니다/.test(x.text), 6000);   // 캐시를 지운 뒤 새로 열릴 때까지 기다린다(CI 에서는 새로 열기가 빨라 그 사이 evaluate 가 끊겼음)
   f = await sil(p);
-  ok(await f.evaluate(() => KEY === null && META === null), '메모리의 열쇠·풀린 데이터 비움(새로 열림)');
+  ok(s && await f.evaluate(() => KEY === null && META === null), '메모리의 열쇠·풀린 데이터 비움(새로 열림)');
   const cs = await f.evaluate(() => caches.keys());
   ok(!cs.includes('ts-data-test') && cs.includes('ts-shell-test'), '암호문 캐시(ts-data-*)만 지움, 앱 화면 캐시는 그대로');
   await ctx.close();
@@ -154,6 +155,27 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   f = await sil(p);
   const st4 = await f.evaluate(() => ({ key: KEY === null, home: !!document.querySelector('.dev'), locked: document.body.classList.contains('locked') }));
   ok(st4.key && !st4.home && st4.locked, '확인이 늦게 끝나도 열쇠·화면을 열지 않고 잠금 유지');
+  await ctx.close();
+
+  console.log('②-5 도면 전체 화면을 연 채로 회수 — 도면 창도 바로 닫힘 (Codex 재검토)');
+  ({ ctx, p } = await newPortal());
+  await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() + 30 * 60e3), [RAW_B64, SALT]);
+  await p.evaluate(() => window.P.open());
+  s = await waitState(p, x => x && x.home);
+  f = await sil(p);
+  await f.evaluate(() => {
+    caches.keys = () => new Promise(() => {});   // 새로 열기를 3초 늦춰 그 전 상태를 본다
+    const w = document.createElement('div');   // 합성 도면 조각(1×1 PNG)
+    w.innerHTML = '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=">';
+    document.querySelector('#view').appendChild(w);
+    diagOpen(w);
+  });
+  ok(await f.evaluate(() => !!document.querySelector('#dv.on') && document.documentElement.classList.contains('dvlock')), '(준비) 도면 전체 화면이 열림');
+  await p.evaluate(() => window.P.revoke());
+  await sleep(300);
+  const st5 = await f.evaluate(() => ({ dv: !!document.getElementById('dv'), lock: document.documentElement.classList.contains('dvlock'), DVnull: DV === null, locked: document.body.classList.contains('locked') }));
+  ok(!st5.dv && !st5.lock && st5.DVnull && st5.locked, '0.3초 안에 도면 창을 지우고 잠금 화면(새로 열기 전)');
+  ok(await f.evaluate(() => { diagOpen(document.querySelector('#view') || document.body); return !document.getElementById('dv'); }), '잠긴 뒤에는 도면 창을 다시 열지 않음');
   await ctx.close();
 
   console.log('③ 기한 지남(연결이 끊긴 뒤 30분 — 오프라인 유예 없음) — 열리지 않음');

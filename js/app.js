@@ -181,6 +181,14 @@ function lockNow() {
       '<p class="muted">FS Portal에서 승인을 다시 확인하고 있습니다.</p></div>';
     view = document.createElement('div');   // 받는 중이던 화면 그리기가 끝나도 잠금 화면 위에 그려지지 않게(떨어진 칸으로)
   } catch (e) { /* 화면이 아직 없음 */ }
+  // view 밖(body 바로 아래)에 붙는 창도 바로 지운다 — 도면 전체 화면(#dv)·PM 인쇄본(#pmprint).
+  // 뒤로가기(history.back)는 부르지 않는다(새로 열기 전에 라우터를 건드리지 않게).
+  try {
+    ['dv', 'pmprint'].forEach(function (id) { var el = document.getElementById(id); if (el) el.remove(); });
+    if (typeof DV !== 'undefined') DV = null;
+    document.documentElement.classList.remove('dvlock');
+    document.body.classList.remove('printing');
+  } catch (e) { /* 무시 */ }
   var gone = false, done = function () { if (!gone) { gone = true; location.reload(); } };
   setTimeout(done, 3000);   // 캐시 지우기가 멈춰도 새로 연다
   if (window.caches && caches.keys) {
@@ -1364,6 +1372,7 @@ function dvBuild() {
 }
 
 function diagOpen(w) {
+  if (locking) return;
   var im = w.querySelector('img');
   if (!im || !im.getAttribute('src')) return;
   if (!DV) dvBuild();
