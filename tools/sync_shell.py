@@ -84,6 +84,47 @@ def harden_sw(sw):
     return sw.replace(SW_INSTALL_OLD, SW_INSTALL_NEW, 1).replace(SW_BG_OLD, SW_BG_NEW, 1), True
 
 
+PURGE_MARK = '/* key-purge */'
+PURGE_JS = r"""
+/* key-purge */
+// 열쇠 회수 때(앱 lockNow·포털 silPurge 가 PURGE_DATA 를 보냄) 암호문 캐시를 서비스워커가 직접 지우고,
+// 그 뒤 2분 동안은 이미 떠난 받기(갱신 포함)가 끝나도 /data/ 를 캐시에 다시 쓰지 않는다(Codex 재검토).
+// sw.js 는 build_mobile.py 가 다시 만든다 — tools/sync_shell.py 가 이 블록을 다시 넣는다. 직접 고치지 않는다.
+var PURGED_AT = 0;
+function keyPurgeIsData(r) { try { return /\/data\//.test(new URL(typeof r === 'string' ? r : r.url, self.location.href).pathname); } catch (e) { return false; } }
+function keyPurgeOn() { return PURGED_AT > 0 && Date.now() - PURGED_AT < 120000; }
+(function () {
+  var put = Cache.prototype.put, addAll = Cache.prototype.addAll;
+  Cache.prototype.put = function (req) { if (keyPurgeOn() && keyPurgeIsData(req)) return Promise.resolve(); return put.apply(this, arguments); };
+  Cache.prototype.addAll = function (reqs) { return addAll.call(this, keyPurgeOn() ? [].slice.call(reqs).filter(function (r) { return !keyPurgeIsData(r); }) : reqs); };
+})();
+function keyPurgeData() {
+  return caches.keys().then(function (ks) {
+    return Promise.all(ks.map(function (k) {
+      if (/^ts-data-/.test(k)) return caches.delete(k);
+      if (!/^ts-shell-/.test(k)) return null;
+      return caches.open(k).then(function (c) {
+        return c.keys().then(function (rs) { return Promise.all(rs.filter(keyPurgeIsData).map(function (r) { return c.delete(r); })); });
+      });
+    }));
+  });
+}
+self.addEventListener('message', function (e) {
+  if (!e.data || e.data.type !== 'PURGE_DATA') return;
+  PURGED_AT = Date.now();
+  e.waitUntil(keyPurgeData().catch(function () {}).then(function () { if (e.source) e.source.postMessage({ type: 'PURGED' }); }));
+});
+"""
+
+
+def harden_purge(sw):
+    """열쇠 회수 때 서비스워커가 암호문 캐시를 지우고, 늦게 끝나는 받기가 다시 쓰지 못하게 하는 블록을 넣는다.
+    harden_sw 와 같은 방식 — sw.js 를 다시 만들어도 여기서 다시 넣는다. 두 번 돌려도 안전하다."""
+    if PURGE_MARK in sw:
+        return sw, False
+    return sw.rstrip('\n') + '\n' + PURGE_JS, True
+
+
 def copy_shell(root, files, check):
     moved, missing = [], []
     for rel in files:
@@ -127,6 +168,10 @@ def main():
     sw, hardened = harden_sw(sw)
     if hardened:
         print('sw.js 캐시 우회 ' + ('넣을 예정' if check else '넣음') + ' (껍데기를 받을 때 임시 저장본을 쓰지 않는다)')
+    sw, purged = harden_purge(sw)
+    if purged:
+        print('sw.js 회수 정리 ' + ('넣을 예정' if check else '넣음') + ' (PURGE_DATA → 암호문 캐시 삭제, 2분간 /data/ 다시 쓰기 막음)')
+    hardened = hardened or purged
     files = shell_list(sw)
 
     moved, missing = copy_shell(root, files, check)

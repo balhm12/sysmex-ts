@@ -196,6 +196,8 @@ function lockNow() {
   } catch (e) { /* 무시 */ }
   var gone = false, done = function () { if (!gone) { gone = true; location.reload(); } };
   setTimeout(done, 3000);   // 캐시 지우기가 멈춰도 새로 연다
+  // 서비스워커에도 알린다 — 받는 중이던 암호문이 지운 뒤에 캐시로 다시 들어가지 않게(sw.js 의 key-purge 블록)
+  try { if (navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: 'PURGE_DATA' }); } catch (e) { /* 무시 */ }
   if (window.caches && caches.keys) {
     caches.keys().then(function (ks) {
       // 암호문 캐시(ts-data-*)는 통째로, 앱 화면 캐시(ts-shell-*)는 그 안의 /data/ 항목만 — sw.js 가 설치 때

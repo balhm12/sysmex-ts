@@ -11,6 +11,7 @@
 - 실마리는 FS Portal 안(iframe, 같은 출처)에서만 열린다. 비밀번호 입력 화면은 없다.
 - 포털이 IndexedDB `sysmex-ts-key` / 저장소 `k` / 열쇠 `cur`에 꺼낼 수 없는 키를 넣는다: `{key, salt, until, ok, by, fp}`. `until` = 마지막 온라인 승인 확인 + 30분(오프라인 유예 없음).
 - 승인 취소나 열쇠 회수가 일어나면 포털이 `BroadcastChannel('sysmex-ts-key')`로 `{t:'revoke'}`를 보낸다. 앱은 바로 잠그고, 메모리를 비우고, 암호문 캐시(`ts-data-*`)를 지운다. 알림을 놓쳐도 5분마다, 그리고 화면으로 돌아올 때 다시 확인한다.
+- 회수 때 앱(`lockNow`)과 포털(`silPurge`)은 서비스워커에 `{type:'PURGE_DATA'}`를 보낸다. 서비스워커는 `ts-data-*`와 `ts-shell-*` 안의 `/data/`를 지우고, 2분 동안 `/data/`를 캐시에 다시 쓰지 않는다. 이 블록(`/* key-purge */`)은 `tools/sync_shell.py`가 `sw.js`에 넣는다. `build_mobile.py`가 `sw.js`를 새로 만들어도 sync 때 다시 들어간다.
 - 앱은 열쇠를 저장하지 않는다. 예전 자리(localStorage `sysmex-ts-key`)는 넘어가는 동안 읽기만 한다.
 - 이 약속을 바꾸면 fs-talk의 `index.html`(`SIL_DB`·`silKeyStore`·`silPurge`)과 `tests/security/`도 함께 바꾼다.
 

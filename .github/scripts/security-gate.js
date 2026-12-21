@@ -14,7 +14,7 @@
  *  3) 결과를 PR 최종 커밋에 상태 `security-review` 로 남긴다 — 브랜치 보호에서 필수 검사로 걸면 미완료·불일치·지적 미해결이면 머지가 막힌다
  * 일반 UI 변경(대상 아님)은 바로 통과 — 지금 개발 방식 그대로.
  *
- * 환경 변수: GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER, (선택) DRY_RUN=1 이면 상태를 쓰지 않고 결과만 출력, CONFIG(기본 .github/security-review.json)
+ * 환경 변수: GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER, (선택) HEAD_SHA(이벤트가 알려 준 최종 커밋 — 먼저 「판정 중」으로), (선택) DRY_RUN=1 이면 상태를 쓰지 않고 결과만 출력, CONFIG(기본 .github/security-review.json)
  */
 const fs = require('fs'), path = require('path');
 const API = 'https://api.github.com';
@@ -138,9 +138,15 @@ if (require.main === module) (async () => {
   if (!GITHUB_TOKEN && !DRY_RUN) fail('GITHUB_TOKEN 없음');
   const cfg = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
   const R = '/repos/' + GITHUB_REPOSITORY;
+  const setStatus = (sha, state, d) => DRY_RUN ? Promise.resolve() : gh(R + '/statuses/' + sha, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ state, context: CONTEXT, description: d.length > 140 ? d.slice(0, 139) + '…' : d, target_url: GITHUB_SERVER_URL && GITHUB_RUN_ID ? GITHUB_SERVER_URL + '/' + GITHUB_REPOSITORY + '/actions/runs/' + GITHUB_RUN_ID : undefined }) });
+  /* 먼저 「판정 중」으로 바꿔 둔다 — 근거를 모으다 실패해도 예전 통과 상태가 남지 않게(Codex 재검토). 이벤트가 알려 준 커밋이 있으면 PR 을 읽기 전에도 */
+  const EV_HEAD = /^[0-9a-f]{40}$/.test(String(process.env.HEAD_SHA || '')) ? process.env.HEAD_SHA : '';
+  if (EV_HEAD) await setStatus(EV_HEAD, 'pending', '보안 검토 판정 중');
   const pr = await gh(R + '/pulls/' + PR_NUMBER);
   if (pr.state !== 'open') { console.log('열린 PR 아님 — 건너뜀'); return; }
   const headSha = pr.head.sha;
+  if (headSha !== EV_HEAD) await setStatus(headSha, 'pending', '보안 검토 판정 중');
   const files = await all(R + '/pulls/' + PR_NUMBER + '/files');
   const [owner, name] = GITHUB_REPOSITORY.split('/');
   let res;
@@ -165,7 +171,5 @@ if (require.main === module) (async () => {
       res.hits.length ? '대상으로 본 이유:\n\n' + res.hits.slice(0, 40).map(h => '- `' + h.file + '` : ' + h.why).join('\n') : ''];
     fs.appendFileSync(GITHUB_STEP_SUMMARY, md.join('\n') + '\n');
   }
-  if (DRY_RUN) return;
-  await gh(R + '/statuses/' + headSha, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ state: res.state, context: CONTEXT, description: desc, target_url: GITHUB_SERVER_URL && GITHUB_RUN_ID ? GITHUB_SERVER_URL + '/' + GITHUB_REPOSITORY + '/actions/runs/' + GITHUB_RUN_ID : undefined }) });
+  await setStatus(headSha, res.state, desc);
 })().catch(e => fail(e.message));

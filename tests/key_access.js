@@ -40,7 +40,7 @@ window.P={
 </script>`;
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.enc': 'application/octet-stream' };
-let pass = 0, fail = 0, SLOW_INDEX = 0;   // SLOW_INDEX: 검색 목록 응답을 늦춰 「받는 중」을 만든다
+let pass = 0, fail = 0, SLOW_INDEX = 0, SW_SLOW = 0;   // SW_SLOW: 서비스워커 시험의 장비 자료 응답 지연   // SLOW_INDEX: 검색 목록 응답을 늦춰 「받는 중」을 만든다
 const ok = (c, m) => { if (c) { pass++; console.log('  ok  ' + m); } else { fail++; console.log('  FAIL ' + m); } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -53,6 +53,18 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const u = decodeURIComponent(req.url.split('?')[0]);
     if (u === '/fs-talk/' || u === '/fs-talk/index.html') { res.writeHead(200, { 'content-type': TYPES['.html'] }); return res.end(PORTAL); }
     if (u.startsWith('/sysmex-ts/data/')) { const k = u.slice('/sysmex-ts/data/'.length); if (DATA[k]) { const send = () => { res.writeHead(200, { 'content-type': TYPES[path.extname(k)] || 'application/octet-stream' }); res.end(DATA[k]); }; return k === 'search-index.json.enc' && SLOW_INDEX ? setTimeout(send, SLOW_INDEX) : send(); } }
+    /* 서비스워커 시험: 배포본(저장소 루트)의 sw.js·화면 파일 + 합성 자료만. 실제 data/*.enc 는 내보내지 않는다 */
+    if (u === '/swroot/swtest.html') { res.writeHead(200, { 'content-type': TYPES['.html'] }); return res.end('<!doctype html><meta charset="utf-8"><title>sw test</title>'); }
+    if (u.startsWith('/swroot/data/')) {
+      const k = u.slice('/swroot/data/'.length), body = DATA[k] || (k === 'device/TST.json.enc' ? sealJson({ synthetic: true }) : null);
+      if (!body) { res.writeHead(404); return res.end(); }
+      return setTimeout(() => { res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.end(body); }, k === 'device/TST.json.enc' ? SW_SLOW : 0);
+    }
+    if (u.startsWith('/swroot/')) {
+      const ROOT = path.join(__dirname, '..'), f = path.join(ROOT, path.normalize(u.slice('/swroot/'.length) || 'index.html'));
+      if (f.startsWith(ROOT) && !f.startsWith(path.join(ROOT, 'data')) && !f.startsWith(path.join(ROOT, 'tests')) && fs.existsSync(f) && fs.statSync(f).isFile()) { res.writeHead(200, { 'content-type': TYPES[path.extname(f)] || 'application/octet-stream' }); return res.end(fs.readFileSync(f)); }
+      res.writeHead(404); return res.end();
+    }
     if (u.startsWith('/sysmex-ts/')) {
       const f = path.join(APP, path.normalize(u.slice('/sysmex-ts/'.length) || 'index.html'));
       if (f.startsWith(APP) && fs.existsSync(f) && fs.statSync(f).isFile()) { res.writeHead(200, { 'content-type': TYPES[path.extname(f)] || 'application/octet-stream' }); return res.end(fs.readFileSync(f)); }
@@ -189,6 +201,35 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ok(!st5.dv && !st5.lock && st5.DVnull && st5.locked, '0.3초 안에 도면 창을 지우고 잠금 화면(새로 열기 전)');
   ok(await f.evaluate(() => { diagOpen(document.querySelector('#view') || document.body); return !document.getElementById('dv'); }), '잠긴 뒤에는 도면 창을 다시 열지 않음');
   await ctx.close();
+
+  console.log('②-6 서비스워커가 받는 중에 회수 — 받기가 늦게 끝나도 암호문을 캐시에 다시 쓰지 않음 (Codex 재검토)');
+  {
+    const c6 = await br.newContext();
+    await c6.route('**/*', r => r.request().url().startsWith(base) ? r.continue() : r.abort());
+    const q = await c6.newPage(); q.on('pageerror', e => errs.push(e.message));
+    await q.goto(base + '/swroot/swtest.html');
+    await q.evaluate(async () => { await navigator.serviceWorker.register('sw.js'); await navigator.serviceWorker.ready; });
+    await q.reload();
+    await q.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 10000 });
+    const dataKeys = () => q.evaluate(async () => { const out = []; for (const k of await caches.keys()) { if (!/^ts-/.test(k)) continue; for (const r of await (await caches.open(k)).keys()) if (/\/data\//.test(new URL(r.url).pathname)) out.push(k + ' ' + new URL(r.url).pathname); } return out; });
+    await q.evaluate(() => fetch('data/device/TST.json.enc').then(r => r.arrayBuffer())); await sleep(400);
+    const before = await dataKeys();
+    ok(before.some(x => /device\/TST/.test(x)) && before.some(x => /search-index/.test(x)), '(준비) 서비스워커가 암호문을 캐시에 넣음(설치 때 2개 + 받은 장비 자료)');
+    SW_SLOW = 1500;
+    const r6 = await q.evaluate(async () => {
+      const pending = fetch('data/device/TST.json.enc?late=1').then(r => r.arrayBuffer()).then(() => 'done', e => 'err');
+      await new Promise(r => setTimeout(r, 300));
+      const purged = new Promise(r => navigator.serviceWorker.addEventListener('message', ev => { if (ev.data && ev.data.type === 'PURGED') r(true); }));
+      navigator.serviceWorker.controller.postMessage({ type: 'PURGE_DATA' });
+      const ok1 = await Promise.race([purged, new Promise(r => setTimeout(() => r(false), 3000))]);
+      return { ok1, late: await pending };
+    });
+    await sleep(600); SW_SLOW = 0;
+    const after = await dataKeys();
+    ok(r6.ok1 && r6.late === 'done' && after.length === 0, '회수 뒤 늦게 끝난 받기도 캐시에 남지 않음(앱 화면 캐시 안 /data/ 포함)' + (after.length ? ': ' + after.join(', ') : ''));
+    ok(await q.evaluate(async () => { for (const k of await caches.keys()) if (/^ts-shell-/.test(k)) { const ps = (await (await caches.open(k)).keys()).map(r => new URL(r.url).pathname); return ps.some(x => /index\.html$|\/$/.test(x)); } return false; }), '앱 화면 파일 캐시는 그대로');
+    await c6.close();
+  }
 
   console.log('③ 기한 지남(연결이 끊긴 뒤 30분 — 오프라인 유예 없음) — 열리지 않음');
   ({ ctx, p } = await newPortal());
