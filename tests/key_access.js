@@ -267,6 +267,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ok(s && s.home, '예전 자리 열쇠로 열림(호환)');
   await ctx.close();
 
+  console.log('⑥-3 새 자리 기록의 기한이 지남 + 예전 자리 열쇠는 남음 — 예전 자리로 넘어가 열리지 않음 (Codex 재검토)');
+  ({ ctx, p } = await newPortal('2026-12-25T03:00:00Z'));
+  await p.evaluate(([raw, salt]) => window.P.put(raw, salt, Date.now() - 1000), [RAW_B64, SALT]);   // 새 자리: 기한 지남
+  await p.evaluate(([raw, salt]) => localStorage.setItem('sysmex-ts-key', JSON.stringify({ k: raw, until: Date.now() + 30 * 864e5, salt, by: 'portal' })), [RAW_B64, SALT]);
+  await p.evaluate(() => window.P.open());
+  s = await waitState(p, x => x && x.locked, 5000);
+  ok(s && s.locked && !s.home, '새 자리 기록이 지났으면 예전 자리 열쇠가 있어도 열지 않음');
+  ok(await p.evaluate(() => localStorage.getItem('sysmex-ts-key') === null), '남은 예전 자리 열쇠도 지움');
+  await ctx.close();
+
   console.log('⑥-2 마감 뒤(시계 2027-01-02 고정) — 예전 자리 열쇠로 열리지 않음');
   ({ ctx, p } = await newPortal('2027-01-02T03:00:00Z'));
   await p.evaluate(([raw, salt]) => localStorage.setItem('sysmex-ts-key', JSON.stringify({ k: raw, until: Date.now() + 30 * 864e5, salt, by: 'portal' })), [RAW_B64, SALT]);

@@ -151,7 +151,9 @@ function keyStore(mode) {
 function recallKey() {
   return keyStore('get').catch(function () { return null; }).then(function (r) {
     if (r && r.key && r.until > Date.now() && r.salt === AUTH.salt) return r.key;   // 비밀번호가 바뀌면 salt 가 바뀐다
-    // 예전 자리: 포털 376 이 퍼지는 동안만(오프라인 유예 없음 결정 — 2026-12-31 이 지나면 읽지 않는다)
+    // 새 자리(IndexedDB)에 기록이 있으면 그것이 기준 — 기한이 지났거나 맞지 않으면 예전 자리로 넘어가지 않는다(Codex 재검토)
+    if (r) { try { localStorage.removeItem(KEY_STORE); } catch (e) { /* 무시 */ } return null; }
+    // 예전 자리: 포털 376 이 퍼지는 동안, 아직 새 자리로 옮기지 않은 기기만(오프라인 유예 없음 결정 — 2026-12-31 이 지나면 읽지 않는다)
     if (Date.now() >= LEGACY_UNTIL) return null;
     var s;
     try { s = JSON.parse(localStorage.getItem(KEY_STORE) || 'null'); } catch (e) { s = null; }
