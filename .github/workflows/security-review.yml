@@ -3,13 +3,16 @@
 # 미해결 지적이 없어야 커밋 상태 `security-review` 가 통과한다. 일반 UI 변경은 바로 통과(지금 개발 방식 그대로).
 # 판정 기준: .github/security-review.json · 판정 코드: .github/scripts/security-gate.js · 절차: fs-talk 저장소 docs/security-review.md (같은 규칙)
 #
-# 안전: pull_request_target·issue_comment 는 기본 브랜치(main)의 이 파일·스크립트로 돈다 — PR 이 게이트를 고쳐 스스로 통과시킬 수 없다.
+# 안전: workflow_run·issue_comment·workflow_dispatch 는 기본 브랜치(main)의 이 파일·스크립트로 돈다 — PR 이 게이트를 고쳐 스스로 통과시킬 수 없다.
+# 시작: 「PR 검사」가 끝나면(workflow_run — PR 을 열거나 새 커밋을 올릴 때마다), Codex 봇 댓글, 수동 실행.
+#       pull_request_target 은 쓰지 않는다 — GitHub 이 공개 저장소에서 기본으로 막아 시작하지 못했다(2026-12-22 확인, startup_failure).
 #       PR 코드는 받지도 실행하지도 않는다(GitHub API 로 바뀐 파일·댓글만 읽음). 쓰기 권한은 커밋 상태(statuses) 하나뿐.
 name: 보안 변경 독립 검토
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+  workflow_run:
+    workflows: ["PR 검사"]
+    types: [completed]
   issue_comment:
     types: [created, edited]
   workflow_dispatch:
@@ -25,15 +28,16 @@ permissions:
   statuses: write
 
 concurrency:
-  group: security-review-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
+  group: security-review-${{ github.event.issue.number || github.event.workflow_run.pull_requests[0].number || inputs.pr || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   gate:
-    # 댓글은 Codex 봇이 PR 에 남긴 것만(검토 상태가 바뀔 때) — 그 밖의 댓글로는 돌지 않는다
+    # 수동 실행 · PR 에 대한 「PR 검사」가 끝났을 때 · Codex 봇이 PR 에 남긴 댓글(검토 상태가 바뀔 때)만 — 그 밖의 댓글로는 돌지 않는다
     if: >-
-      github.event_name != 'issue_comment' ||
-      (github.event.issue.pull_request && github.event.comment.user.login == 'chatgpt-codex-connector[bot]')
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.pull_requests[0].number) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.user.login == 'chatgpt-codex-connector[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -49,6 +53,6 @@ jobs:
       - name: 판정 · 커밋 상태 남기기
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.issue.number || github.event.workflow_run.pull_requests[0].number || inputs.pr }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: node .github/scripts/security-gate.js
